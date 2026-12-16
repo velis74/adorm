@@ -35,6 +35,7 @@ __all__ = [
     "Loan",
     "Fine",
     "Reservation",
+    "Shortlist",
 ]
 
 
@@ -248,13 +249,14 @@ class Reader(Model):
     _meta = ModelMeta(
         "library.Reader",
         schema_hash="4bc9105f7d99ed50",
-        delete_models=("library.Fine", "library.Loan", "library.Reader", "library.Reservation"),
+        delete_models=("library.Fine", "library.Loan", "library.Reader", "library.Reservation", "library.Shortlist"),
     )
     id: int | None = None
     name: str = Field(max_length=100)
     email: str = Field(default="", max_length=254)
     loans = ReverseForeignKey("library.Loan", column="reader_id")
     reservations = ReverseForeignKey("library.Reservation", column="reader_id")
+    shortlists = ReverseForeignKey("library.Shortlist", column="reader_id")
     objects = Manager("objects")
 
 
@@ -313,3 +315,13 @@ class Reservation(Model):
     ends: datetime.date
     reader = ForeignKey("library.Reader")
     book = ForeignKey("library.Book")
+
+
+class Shortlist(Model):
+    """A reader's named list of books: a unique constraint on an expression (the name, case-insensitively)."""
+
+    _meta = ModelMeta("library.Shortlist", schema_hash="06145c8dc5bc20bb", delete_models=("library.Shortlist",))
+    id: int | None = None
+    reader_id: int
+    name: str = Field(max_length=40)
+    reader = ForeignKey("library.Reader")

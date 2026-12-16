@@ -179,6 +179,28 @@ def column_fields(model: type[dj.Model], columns: Iterable[str]) -> tuple[str, .
     return tuple(names[column] for column in columns if column in names)
 
 
+def constraint_columns(model: type[dj.Model], name: str | None) -> tuple[str, ...] | None:
+    """The columns of the fields that the expressions of ``model``'s unique constraint ``name`` reference, in the order
+    of their first reference (``UniqueConstraint("club", Lower("name"))``: ``club_id``, ``name``); ``None`` when
+    ``model`` has no unique constraint ``name`` over expressions."""
+    constraint = next((c for c in model._meta.constraints if c.name == name), None) if name else None
+    if not isinstance(constraint, dj.UniqueConstraint) or not constraint.expressions:
+        return None
+    columns: dict[str, None] = {}
+    pending = list(reversed(constraint.expressions))
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dj.F | str):
+            with contextlib.suppress(FieldDoesNotExist):
+                columns.setdefault(model._meta.get_field(getattr(node, "name", node).split("__")[0]).column)
+        elif isinstance(node, dj.Q):
+            for child in reversed(node.children):
+                pending.extend([child[1], child[0]] if isinstance(child, tuple) else [child])
+        elif hasattr(node, "get_source_expressions"):
+            pending.extend(reversed([source for source in node.get_source_expressions() if source is not None]))
+    return tuple(columns)
+
+
 def _adorm_model(model: type[dj.Model] | None) -> Any:
     if model is None:
         return None

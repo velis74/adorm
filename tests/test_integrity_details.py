@@ -17,7 +17,7 @@ from adorm.drivers.django.driver import map_django_error
 from adorm.exceptions import IntegrityError
 from adorm.executor import Pool, Router, set_runner
 from tests.djangoproject.library import models as dj
-from tests.generated.library import Reader, Reservation, Tag, Tagging
+from tests.generated.library import Reader, Reservation, Shortlist, Tag, Tagging
 from tests.library_data import DUNE, in_thread
 
 SETUP = [
@@ -287,4 +287,16 @@ async def test_the_key_of_a_referenced_row_names_no_field(library, pool):
     assert exc.detail == f'Key (id)=({reader}) is still referenced from table "library_loan".'
     # The key is the reader's, the table the loan's: its own ``id`` column is not the violated key.
     assert (exc.table_name, exc.model, exc.columns, exc.fields) == ("library_loan", "library.Loan", ("id",), ())
+    assert pool.in_use == 0
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_a_unique_constraint_on_an_expression_names_the_fields_it_references(library, pool):
+    reader = library["reader"]
+    await Shortlist.objects.create(reader_id=reader, name="Summer")
+    with pytest.raises(IntegrityError) as raised:
+        await Shortlist.objects.create(reader_id=reader, name="SUMMER")
+    exc = raised.value
+    assert (exc.constraint_name, exc.model) == ("library_shortlist_reader_name_ci", "library.Shortlist")
+    assert (exc.columns[0], exc.fields) == ("reader_id", ("reader_id", "name"))
     assert pool.in_use == 0

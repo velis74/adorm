@@ -36,6 +36,7 @@ from adorm.drivers.django.translation import (
     clean_needs_row,
     column_fields,
     combined_aggregation,
+    constraint_columns,
     django_model,
     field_kwargs,
     instance_row,
@@ -170,9 +171,10 @@ def map_django_error(exc: BaseException, vendor: Vendor | None = None) -> BaseEx
     (PostgreSQL by default); what has no Django-specific mapping goes to `wrap_driver_error`, by SQLSTATE where the
     library reports one, else by the PEP 249 class of Django's exception. An `IntegrityError` carries the violation
     ``vendor`` reports (`adorm.drivers.django.vendors.Vendor.integrity_details()`), the label of the model whose table
-    it names as ``model`` and that model's adorm field names of the key's columns as ``fields``. The objects of Django's
-    ``ProtectedError`` and ``RestrictedError`` become `model_row()` values. On SQLite an ``OverflowError`` (an integer
-    outside the 64-bit range) is a `DataError`. The result carries ``exc`` as ``__cause__``."""
+    it names as ``model`` and that model's adorm field names of the key's columns as ``fields``; for a unique
+    constraint over expressions, of the columns its expressions reference (`constraint_columns()`). The objects of
+    Django's ``ProtectedError`` and ``RestrictedError`` become `model_row()` values. On SQLite an ``OverflowError`` (an
+    integer outside the 64-bit range) is a `DataError`. The result carries ``exc`` as ``__cause__``."""
     from django.core import exceptions as django_exceptions
     from django.db import transaction
     from django.db.models import deletion
@@ -212,7 +214,8 @@ def _violation(exc: BaseException, vendor: Vendor) -> dict[str, Any]:
         details["model"] = model._meta.label
         # The key of a referenced row is the referenced table's, which PostgreSQL does not name.
         if not references_key(details.get("detail")):
-            details["fields"] = column_fields(model, details.get("columns", ()))
+            columns = constraint_columns(model, details.get("constraint_name"))
+            details["fields"] = column_fields(model, details.get("columns", ()) if columns is None else columns)
     return details
 
 

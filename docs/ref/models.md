@@ -252,7 +252,8 @@ alias, regardless of the project's Django routers, and sees the session's open t
   `validate_unique` and `validate_constraints` switch the unique checks and the constraints off.
 - Errors raise [`ValidationError`](./exceptions) with `error_dict` (and `message_dict`) by adorm name: a field's
   errors under the field name, a foreign key's under its relation's name (`"club"`, not `"club_id"`), errors of the
-  whole model (`clean()`, a constraint that is not a unique constraint over one field) under `"__all__"`.
+  whole model (`clean()`, a constraint that is not a unique constraint over one field, also a unique constraint over
+  an expression such as `UniqueConstraint("club", Lower("name"))`) under `"__all__"`, as Django keys them.
 - Each error keeps Django's `message`, `code` and `params`: `"blank"`, `"max_length"` with `limit_value` and
   `show_value`, `"unique"` (one field) or `"unique_together"` (several), a constraint's `violation_error_code`. The
   field names of the `unique_check` param are adorm names; a Django model instance or class in `params` (`model`,

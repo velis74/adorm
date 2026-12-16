@@ -16,7 +16,7 @@ from adorm import ConnectionProfile, GenericPrefetch, Prefetch, prefetch_related
 from adorm.executor import Pool, Router, set_runner
 from tests.clubmodels.contenttypes import ContentType
 from tests.djangoproject.library import models as dj
-from tests.generated.library import Author, Book, Edition, Loan, Note, Reader, Reservation, Tag, Tagging
+from tests.generated.library import Author, Book, Edition, Loan, Note, Reader, Reservation, Shortlist, Tag, Tagging
 from tests.library_data import DUNE, DUNE_2, in_thread, NOTE, PHYSICS, POEMS
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -415,6 +415,16 @@ async def test_full_clean_unique_checks_leave_the_instance_out(library, pool):  
     new = Author(name="New", slug="ann")
     with pytest.raises(ValidationError, match="slug"):
         await new.full_clean()
+
+
+async def test_full_clean_reports_a_unique_constraint_on_an_expression_as_a_non_field_error(library, pool):  # noqa: ARG001
+    # As Django: only a unique constraint of one plain field keys its error by that field.
+    await Shortlist.objects.create(reader_id=library["reader"], name="Summer")
+    other = Shortlist(reader_id=library["reader"], name="SUMMER")
+    with pytest.raises(ValidationError) as raised:
+        await other.full_clean()
+    assert list(raised.value.message_dict) == ["__all__"]
+    await other.full_clean(exclude=["name"])
 
 
 async def test_full_clean_of_a_partly_loaded_instance_reads_the_row(library, pool):  # noqa: ARG001

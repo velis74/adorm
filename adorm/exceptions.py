@@ -199,7 +199,8 @@ class IntegrityError(DatabaseError):
     the violated key, or the column of a not-null violation; ``values`` are the key's values as text, in the order of
     ``columns``, as the database prints them. ``model`` is the label of the model whose table is ``table_name``, and
     ``fields`` are that model's adorm field names of ``columns``, in their order, without a column that is no field
-    (an index expression). What is not known is ``None``, or empty for ``columns``, ``values`` and ``fields``.
+    (an index expression); for a unique constraint of the model over expressions, the fields its expressions reference.
+    What is not known is ``None``, or empty for ``columns``, ``values`` and ``fields``.
     """
 
     def __init__(
