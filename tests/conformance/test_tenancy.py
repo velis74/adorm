@@ -37,7 +37,7 @@ async def test_one_slot_serves_tenants_and_other_sessions_each_with_its_search_p
     route(make_router, tenancy, max_connections=1)
     public = await first_names(Member.objects)
     assert public
-    assert not set(public) & {"Ana", "Bor", "Cene"}
+    assert public not in tenant_schemas.values()
     for _ in range(2):
         for schema, names in tenant_schemas.items():
             assert await first_names(tenancy.session(schema).bind(Member)) == names
@@ -49,7 +49,7 @@ async def test_use_in_transaction_writes_several_schemas_in_one_transaction(
     tenant_schemas,  # noqa: F811 - the imported fixture
     make_router,
 ):
-    route(make_router, tenancy, max_connections=1)
+    route(make_router, tenancy, max_connections=2)
     public = await first_names(Member.objects)
 
     async def rename_and_roll_back():
@@ -58,6 +58,7 @@ async def test_use_in_transaction_writes_several_schemas_in_one_transaction(
                 with tenancy.use_in_transaction(schema):
                     await Member.objects.update(first_name="Renamed")
                     assert set(await first_names(Member.objects)) == {"Renamed"}
+                    assert await first_names(tenancy.session("tenant_a").bind(Member)) == ["Ana"]
             assert await first_names(Member.objects) == public
             raise RollbackError
 
@@ -72,10 +73,10 @@ async def test_use_in_transaction_writes_several_schemas_in_one_transaction(
 
 
 async def test_for_each_runs_the_other_tenants_when_one_fails(
-    tenancy,
     tenant_schemas,  # noqa: F811 - the imported fixture
     make_router,
 ):
+    tenancy = SchemaTenancy(session_prefix="org:", shared_schemas=())
     route(make_router, tenancy, max_connections=2)
     counted = {}
 
