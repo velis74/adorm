@@ -6,14 +6,17 @@ same values. Through the drivers, the model and its adorm field names of the key
 import datetime
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import asyncpg
 import pytest
 
-from django.db import connection, IntegrityError as DjangoIntegrityError, transaction
+from django.db import connection, IntegrityError as DjangoIntegrityError, models, transaction
+from django.db.models.functions import Lower
 
 from adorm import ConnectionProfile
 from adorm.drivers.django.driver import map_django_error
+from adorm.drivers.django.translation import constraint_columns
 from adorm.exceptions import IntegrityError
 from adorm.executor import Pool, Router, set_runner
 from tests.djangoproject.library import models as dj
@@ -300,3 +303,19 @@ async def test_a_unique_constraint_on_an_expression_names_the_fields_it_referenc
     assert (exc.constraint_name, exc.model) == ("library_shortlist_reader_name_ci", "library.Shortlist")
     assert (exc.columns[0], exc.fields) == ("reader_id", ("reader_id", "name"))
     assert pool.in_use == 0
+
+
+def test_constraint_columns_reads_lookup_keys_and_expressions_not_values():
+    def columns_of(*expressions):
+        constraint = models.UniqueConstraint(*expressions, name="checked")
+        meta = SimpleNamespace(constraints=[constraint], get_field=dj.Reader._meta.get_field)
+        return constraint_columns(SimpleNamespace(_meta=meta), "checked")
+
+    def flag(*args, **lookups):
+        return models.Case(models.When(*args, **lookups, then=models.Value(1)), default=models.Value(0))
+
+    assert columns_of(Lower("name"), flag(models.Q(name="email"))) == ("name",)
+    assert columns_of(flag(name__startswith="id")) == ("name",)
+    assert columns_of(flag(name=models.F("email"))) == ("name", "email")
+    assert columns_of(Lower("name"), flag(shortlists__name="x")) == ("name",)
+    assert constraint_columns(dj.Reader, "no_such_constraint") is None

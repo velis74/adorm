@@ -187,15 +187,28 @@ def constraint_columns(model: type[dj.Model], name: str | None) -> tuple[str, ..
     if not isinstance(constraint, dj.UniqueConstraint) or not constraint.expressions:
         return None
     columns: dict[str, None] = {}
-    pending = list(reversed(constraint.expressions))
+
+    def reference(path: str) -> None:
+        with contextlib.suppress(FieldDoesNotExist):
+            column = getattr(model._meta.get_field(path.split("__")[0]), "column", None)
+            if column is not None:
+                columns.setdefault(column)
+
+    pending: list[Any] = list(reversed(constraint.expressions))
     while pending:
         node = pending.pop()
-        if isinstance(node, dj.F | str):
-            with contextlib.suppress(FieldDoesNotExist):
-                columns.setdefault(model._meta.get_field(getattr(node, "name", node).split("__")[0]).column)
+        if isinstance(node, dj.F):
+            reference(node.name)
         elif isinstance(node, dj.Q):
+            # A lookup's key names a field; its value is a field reference only as an expression.
             for child in reversed(node.children):
-                pending.extend([child[1], child[0]] if isinstance(child, tuple) else [child])
+                if isinstance(child, tuple):
+                    key, value = child
+                    if hasattr(value, "resolve_expression"):
+                        pending.append(value)
+                    pending.append(dj.F(key))
+                else:
+                    pending.append(child)
         elif hasattr(node, "get_source_expressions"):
             pending.extend(reversed([source for source in node.get_source_expressions() if source is not None]))
     return tuple(columns)
