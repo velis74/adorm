@@ -260,6 +260,9 @@ alias, regardless of the project's Django routers, and sees the session's open t
   plural message (Django's `ngettext_lazy`, as in `max_length`) is formatted.
 - Without errors, the values the validation cleaned (Django's `to_python()`, changes `clean()` made) are set on the
   instance's loaded fields; deferred fields stay deferred and `model_fields_set` does not change.
+- An instance built with `model_construct(**values)` is validated as well: the values pydantic did not check (raw
+  input, strings for dates) get the target's validation and Django's error codes. Recipe:
+  [Validating input](/howto/validating-input).
 
 ```python
 invoice = await Invoice.objects.get(number="2026-0001")

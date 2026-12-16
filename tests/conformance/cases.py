@@ -3024,6 +3024,54 @@ async def full_clean_runs_the_model_clean_and_constraints():
     return clean, clean_codes, unique, unique_codes, await copy.full_clean(exclude=["member"])
 
 
+UNTRUSTED_MEMBER = {
+    "first_name": "",
+    "last_name": "x" * 61,
+    "email": "not an e-mail",
+    "birth_date": "2026-02-30",
+    "level": "expert",
+    "joined": None,
+}
+
+
+def _error_codes(error_dict):
+    return {
+        name: sorted((e.code, (e.params or {}).get("limit_value")) for e in errors)
+        for name, errors in error_dict.items()
+    }
+
+
+def _django_full_clean_of_a_constructed_instance_gives_django_s_error_codes():
+    from django.core.exceptions import ValidationError as DjangoValidationError
+
+    from tests.djangoproject.clubs.models import Member as DjangoMember
+
+    try:
+        DjangoMember(**UNTRUSTED_MEMBER).full_clean()
+    except DjangoValidationError as exc:
+        return _error_codes(exc.error_dict)
+
+
+@case(
+    "full_clean",
+    expected={
+        "birth_date": [("invalid_date", None)],
+        "email": [("invalid", None)],
+        "first_name": [("blank", None)],
+        "joined": [("null", None)],
+        "last_name": [("max_length", 60)],
+        "level": [("invalid_choice", None)],
+    },
+    django=_django_full_clean_of_a_constructed_instance_gives_django_s_error_codes,
+)
+async def full_clean_of_a_constructed_instance_gives_django_s_error_codes():
+    # model_construct() skips pydantic's validation: the codes come from the target's field validation.
+    try:
+        await Member.model_construct(**UNTRUSTED_MEMBER).full_clean()
+    except ValidationError as exc:
+        return _error_codes(exc.error_dict)
+
+
 # The schema check
 
 

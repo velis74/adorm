@@ -79,6 +79,7 @@ export default defineConfig({
           { text: 'Writing a driver', link: '/howto/writing-a-driver' },
           { text: 'Generating models', link: '/howto/generating-models' },
           { text: 'Own expressions', link: '/howto/own-expressions' },
+          { text: 'Validating input', link: '/howto/validating-input' },
         ],
       },
       {
