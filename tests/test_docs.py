@@ -171,6 +171,7 @@ SUBMODULES = (
     "adorm.query.query",
     "adorm.query.queryset",
     "adorm.query.tenants",
+    "adorm.tenancy",
     "adorm.testing.django",
     "adorm.testing.waits",
     "adorm.uuids",

@@ -93,7 +93,7 @@ with adorm.connection_options(search_path=("acme", "public")):
     await Member.objects.count()                    # SET search_path = "acme", "public"
 ```
 
-The [schema per tenant](/howto/schema-per-tenant) recipe sets it from an `on_acquire` hook.
+[`SchemaTenancy`](/ref/tenancy) sets it from its `on_acquire` hook ([schema per tenant](/howto/schema-per-tenant)).
 
 ### Options from a profile hook
 

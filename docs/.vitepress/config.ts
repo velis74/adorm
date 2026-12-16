@@ -89,6 +89,7 @@ export default defineConfig({
           { text: 'Query', link: '/ref/query' },
           { text: 'Model API', link: '/ref/models' },
           { text: 'Tenant relations', link: '/ref/tenant-relations' },
+          { text: 'Schema tenancy', link: '/ref/tenancy' },
           { text: 'Operations', link: '/ref/operations' },
           { text: 'Operation encoding', link: '/ref/encoding' },
           { text: 'Lookups', link: '/ref/lookups' },

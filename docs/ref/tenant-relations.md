@@ -170,7 +170,7 @@ An instance a tenant query set returns has its schema in
 Instances with the same primary key in two schemas are not equal and hash differently
 ([Equality and hash](./models#equality-and-hash)). With `session`, each instance is bound to the executor
 `session(schema, executor)` returns, for instance the tenant's session of the
-[schema-per-tenant how-to](/howto/schema-per-tenant#the-tenant-in-the-session).
+[schema-per-tenant how-to](/howto/schema-per-tenant#tenant-sessions).
 
 ## Errors
 
