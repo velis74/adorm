@@ -12,7 +12,7 @@ The [reference](/ref/options) lists every name.
 
 ## Connection options
 
-Options apply in four layers; for each option the last layer that sets it wins:
+Options apply in five layers; for each option the last layer that sets it wins:
 
 | Layer | Set with | Applies to |
 |---|---|---|
@@ -20,6 +20,7 @@ Options apply in four layers; for each option the last layer that sets it wins:
 | hook | the mapping the profile's [`on_acquire` hook](/topics/profiles#hooks) returns | the session's use of one slot, from acquisition to release |
 | session | `session.set_options(...)` | the session `(using, session_name)` |
 | block | `with adorm.connection_options(...):` | every operation in the block, in tasks created inside it too |
+| session block | `with session_connection_options(session, ...):` ([reference](/ref/options#adorm-executor-options-session-connection-options-session-options)) | the operations of `session` in the block, in tasks created inside it too |
 
 ```python
 import adorm

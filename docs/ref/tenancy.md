@@ -50,8 +50,12 @@ through the search path: that of an enclosing `use_in_transaction()` block for t
 #### `use(schema)`
 
 A synchronous `with` block in which the session of `schema` is the current session
-([`Session.activate()`](./sessions#activate)); `as` binds the session. When the current session is another session
-with an active transaction, it raises `TenancyError`: the operations of the block would run outside that transaction.
+([`Session.activate()`](./sessions#activate)); `as` binds the session. The session's operations in the block run with
+the search path `schema` followed by `shared_schemas`
+([`session_connection_options()`](./options#adorm-executor-options-session-connection-options-session-options)), also
+inside a `connection_options()` block that sets `search_path` and inside a `use_in_transaction()` block of the same
+session, whose transaction they then continue in `schema`. When the current session is another session with an active
+transaction, it raises `TenancyError`: the operations of the block would run outside that transaction.
 
 ```python
 with tenancy.use("org_a"):
@@ -61,8 +65,9 @@ with tenancy.use("org_a"):
 #### `use_in_transaction(schema)`
 
 A synchronous `with` block in which the current session's operations run in `schema` inside its active transaction:
-the session stays the current session, the search path is `schema` followed by `shared_schemas` (a block of
-[`connection_options()`](./options#adorm-connection-options-options), sent as `SET LOCAL`), and `check_operation`
+the session stays the current session, its search path is `schema` followed by `shared_schemas` (a block of
+[`session_connection_options()`](./options#adorm-executor-options-session-connection-options-session-options) for the
+session, sent as `SET LOCAL`; other sessions' operations in the block keep their search paths), and `check_operation`
 allows tenant models. Blocks of several schemas run in one transaction. Without an active transaction of the current
 session it raises `TenancyError`; a `schema` that is not a schema name raises `ValueError`.
 
@@ -83,7 +88,11 @@ session, `None` for another session.
 
 The profile's `check_operation` hook. When `current_schema(session)` is `None`, it raises `TenancyError` for an
 operation whose [`unqualified_models`](./operations#unqualified-models) hold a tenant model, or are `None`. Operations
-on shared models and tables qualified with a schema (`TenantSchema`) run.
+on shared models and tables qualified with a schema (`TenantSchema`) run. With a tenant schema it raises `TenancyError`
+when the session's options or a block set a `search_path` for the session
+([`option_overrides()`](./options#adorm-executor-options-option-overrides-session)) other than that schema followed by
+`shared_schemas`, e.g. a tenant session's operation outside `use()` in an application's
+`connection_options(search_path=...)` block.
 
 #### `content_types_key(profile, session)`
 

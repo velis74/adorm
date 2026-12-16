@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from typing import Any, TYPE_CHECKING, TypeVar
 
 from adorm.exceptions import ProgrammingError
-from adorm.executor.options import connection_options
+from adorm.executor.options import option_overrides, SEARCH_PATH_OPTION, session_connection_options
 from adorm.executor.sessions import create_session, current_session, Session
 from adorm.executor.transactions import active_transaction
 from adorm.query.query import check_schema_name
@@ -110,41 +110,53 @@ class SchemaTenancy:
 
     @contextmanager
     def use(self, schema: str) -> Iterator[Session]:
-        """Make the session of ``schema`` the current session for the ``with`` block (a synchronous ``with``). Raises
-        `TenancyError` when the current session is another one and has an active transaction: that transaction's
-        operations would leave it."""
+        """Make the session of ``schema`` the current session for the ``with`` block (a synchronous ``with``); its
+        operations in the block run with the search path ``schema`` followed by the shared schemas, also inside a
+        `use_in_transaction()` block of that session or a `connection_options()` block. Raises `TenancyError` when the
+        current session is another one and has an active transaction: that transaction's operations would leave
+        it."""
         session = self.session(schema)
         current = current_session()
         if current is not session and active_transaction(current) is not None:
             raise TenancyError(
                 f"session {current.key} has an active transaction; tenant {schema!r} needs its own session"
             )
-        with session.activate():
-            yield session
+        scoped = _in_transaction.get()
+        token = _in_transaction.set(None) if scoped is not None and scoped[0] == session.key else None
+        try:
+            with session.activate(), session_connection_options(session, search_path=self._search_path(schema)):
+                yield session
+        finally:
+            if token is not None:
+                _in_transaction.reset(token)
 
     @contextmanager
     def use_in_transaction(self, schema: str) -> Iterator[None]:
         """Run the current session's operations of the ``with`` block in ``schema`` inside its active transaction: the
-        session stays, the search path is ``schema`` followed by the shared schemas (``SET LOCAL``), and
-        `check_operation` allows tenant models. Blocks of several schemas are so part of one transaction. Raises
-        `TenancyError` without an active transaction and ``ValueError`` when ``schema`` is not a schema name."""
+        session stays, its search path is ``schema`` followed by the shared schemas (``SET LOCAL``; other sessions
+        keep theirs), and `check_operation` allows tenant models. Blocks of several schemas are so part of one
+        transaction. Raises `TenancyError` without an active transaction and ``ValueError`` when ``schema`` is not a
+        schema name."""
         check_schema_name(schema)
         current = current_session()
         if active_transaction(current) is None:
             raise TenancyError(f"use_in_transaction({schema!r}) needs an active transaction of session {current.key}")
         token = _in_transaction.set((current.key, schema))
         try:
-            with connection_options(search_path=(schema, *self.shared_schemas)):
+            with session_connection_options(current, search_path=self._search_path(schema)):
                 yield
         finally:
             _in_transaction.reset(token)
+
+    def _search_path(self, schema: str) -> tuple[str, ...]:
+        return (schema, *self.shared_schemas)
 
     # Profile hooks
 
     def on_acquire(self, connection: Any, profile: Any, session: Session) -> Mapping[str, Any] | None:  # noqa: ARG002 - the hook's signature
         """The profile's ``on_acquire`` hook: the search path of a tenant's session, ``None`` for another session."""
         schema = self.session_schema(session)
-        return None if schema is None else {"search_path": (schema, *self.shared_schemas)}
+        return None if schema is None else {SEARCH_PATH_OPTION: self._search_path(schema)}
 
     def content_types_key(self, profile: Any, session: Session) -> Hashable:  # noqa: ARG002 - the hook's signature
         """The profile's ``content_types_key`` hook: `current_schema()` of ``session``."""
@@ -153,8 +165,17 @@ class SchemaTenancy:
     def check_operation(self, operation: Operation, session: Session) -> None:
         """The profile's ``check_operation`` hook: without a tenant schema (`current_schema()`) it raises `TenancyError`
         for an operation that reads or writes a tenant model's table through the search path, or whose tables adorm
-        cannot know (`Operation.unqualified_models` is ``None``)."""
-        if self.current_schema(session) is not None:
+        cannot know (`Operation.unqualified_models` is ``None``). With one it raises `TenancyError` when the session's
+        options or a block set a search path for ``session`` (`option_overrides()`) other than that schema followed
+        by the shared schemas."""
+        schema = self.current_schema(session)
+        if schema is not None:
+            overrides = option_overrides(session)
+            if SEARCH_PATH_OPTION in overrides and overrides[SEARCH_PATH_OPTION] != self._search_path(schema):
+                raise TenancyError(
+                    f"{operation.kind} of tenant {schema!r} would run with the search path "
+                    f"{overrides[SEARCH_PATH_OPTION]!r}"
+                )
             return
         labels = operation.unqualified_models
         if labels is None:

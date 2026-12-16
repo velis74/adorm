@@ -4,14 +4,18 @@
 
 - `adorm.tenancy.SchemaTenancy(*, profile=, session_prefix=, tenant_models=, shared_schemas=)`: a session per tenant
   schema (`session(schema)`, `current_schema()`, `session_schema()`), `use(schema)` to make a tenant session current and
-  `use_in_transaction(schema)` to switch schemas inside one transaction (`SET LOCAL search_path`). Profile hooks
-  `on_acquire` (the tenant's `search_path`), `check_operation` (refuses tenant models without a tenant with
-  `TenancyError`, a `ProgrammingError`) and `content_types_key`. `for_each(schemas, fn, *, concurrency=4, abort_on=())`
+  `use_in_transaction(schema)` to switch the current session's schema inside one transaction (`SET LOCAL search_path`
+  for that session only). Profile hooks `on_acquire` (the tenant's `search_path`), `check_operation` (refuses tenant
+  models without a tenant, and a tenant session's operation with another search path, with `TenancyError`, a
+  `ProgrammingError`) and `content_types_key`. `for_each(schemas, fn, *, concurrency=4, abort_on=())`
   runs a function per tenant schema and raises an `ExceptionGroup` of `TenantError` for the tenants that failed. The
   how-to *Schema per tenant* uses it.
 - `IntegrityError.fields` of a violated unique constraint over expressions (`UniqueConstraint("reader",
   Lower("name"))`) lists every field the expressions reference, in order of first reference (`("reader_id", "name")`),
   on both PostgreSQL drivers. New helper `adorm.drivers.django.translation.constraint_columns(model, name)`.
+- `adorm.executor.options.session_connection_options(session, **options)`: connection options for one session's
+  operations in a block, over the `connection_options()` blocks; `option_overrides(session)` returns the options that
+  override the profile's for a session.
 - How-to *Validating input*: `model_construct(**values)` and `full_clean()` validate raw input with Django's error codes
   and params, for the whole record or some fields (`exclude=`); the cleaned instance is saved as cleaned.
 

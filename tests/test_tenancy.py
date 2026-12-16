@@ -11,6 +11,7 @@ import pytest
 import adorm
 
 from adorm.executor import bind_transaction
+from adorm.executor.options import option_overrides
 from adorm.tenancy import SchemaTenancy, TenancyError, TenantError
 
 
@@ -81,6 +82,10 @@ def test_use_refuses_to_leave_an_active_transaction(tenancy):
         with pytest.raises(TenancyError):
             with tenancy.use("org_b"):
                 pass
+        with tenancy.use_in_transaction("org_b"), tenancy.use("org_a"):
+            assert tenancy.current_schema() == "org_a"
+            assert option_overrides(tenant)["search_path"] == ("org_a", "public")
+            tenancy.check_operation(operation("clubs.Member"), tenant)
 
 
 def test_use_in_transaction_needs_one_and_scopes_its_session(tenancy):
@@ -93,9 +98,24 @@ def test_use_in_transaction_needs_one_and_scopes_its_session(tenancy):
             assert tenancy.current_schema() == "org_a"
             assert tenancy.current_schema(adorm.create_session("default", "other")) is None
             tenancy.check_operation(operation("clubs.Member"), default)
-            with adorm.connection_options() as layer:
-                assert layer["search_path"] == ("org_a", "public")
+            assert option_overrides(default)["search_path"] == ("org_a", "public")
+            org_b = tenancy.session("org_b")
+            assert "search_path" not in option_overrides(org_b)
+            assert tenancy.current_schema(org_b) == "org_b"
+            tenancy.check_operation(operation("clubs.Member"), org_b)
         assert tenancy.current_schema() is None
+
+
+def test_a_tenant_session_runs_only_with_its_own_search_path(tenancy):
+    org_a = tenancy.session("org_a")
+    with adorm.connection_options(search_path=("reports", "public")):
+        with pytest.raises(TenancyError, match="search path"):
+            tenancy.check_operation(operation("clubs.Member"), org_a)
+        with tenancy.use("org_a"):
+            assert option_overrides(org_a)["search_path"] == ("org_a", "public")
+            tenancy.check_operation(operation("clubs.Member"), org_a)
+    with adorm.connection_options(search_path=None), pytest.raises(TenancyError, match="search path"):
+        tenancy.check_operation(operation("activities.Tag"), org_a)
 
 
 def test_check_operation_refuses_tenant_tables_without_a_tenant(tenancy):

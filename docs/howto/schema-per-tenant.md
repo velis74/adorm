@@ -79,8 +79,9 @@ of the block would leave the transaction.
 
 ## Several tenants in one transaction
 
-`use_in_transaction()` keeps the current session and its transaction and switches the search path with `SET LOCAL`;
-`check_operation` allows tenant models in the block. Writes in several tenant schemas so commit or roll back together:
+`use_in_transaction()` keeps the current session and its transaction and switches that session's search path with
+`SET LOCAL`; other sessions keep theirs, and `use()` of the same session inside the block switches back to its own
+schema. `check_operation` allows tenant models in the block. Writes in several tenant schemas so commit or roll back together:
 
 ```python
 async with adorm.atomic():
@@ -231,6 +232,11 @@ adorm sets the search path on its own slots only:
   tenant before every cursor, so on the Django driver it overrides the option. A profile of the Django driver uses a
   `DATABASES` alias whose `ENGINE` is `django.db.backends.postgresql` (the same database), or the application keeps
   the backend from setting it.
+- A tenant session runs with its own search path only: `check_operation` refuses its operations when a
+  `connection_options(search_path=...)` block or the session's options set another one, except inside `use()`, which
+  sets the tenant's path over them.
+- PostgreSQL skips a schema of the search path that does not exist: the session of a schema that does not exist reads
+  the tables of the shared schemas.
 - A transaction runs with its session's search path, or a `use_in_transaction()` block's. Code that needs another
   schema at the same time outside the transaction uses the tenant's session, which takes a slot of its own.
 - asyncpg caches prepared statements per connection, and PostgreSQL plans a cached statement again when the search
