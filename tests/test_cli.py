@@ -340,7 +340,7 @@ def adorm_configuration():
 @pytest.mark.usefixtures("adorm_configuration")
 def test_check_schema_passes_when_the_database_matches(capsys):
     assert main(["check-schema", "-m", "tests.generated", "library", "auth.User"]) == 0
-    assert capsys.readouterr().out == "15 models checked, no problems found.\n"
+    assert capsys.readouterr().out == "16 models checked, no problems found.\n"
 
 
 @pytest.mark.django_db(transaction=True)
