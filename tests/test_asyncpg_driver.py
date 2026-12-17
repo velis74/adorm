@@ -436,9 +436,13 @@ async def test_a_cancelled_caller_cancels_its_statement_and_gives_the_connection
     if not attempt % 2:
         await waiting(present=False)
         await unlock()
-    # A statement cancelled before it finished may leave its transaction open on the server.
-    assert connection.is_usable() is finished
-    if finished:
+    # A statement cancelled before it finished may leave its transaction open on the server. After the unlock the
+    # statement can finish before the cancellation reaches the caller: the result is lost, the connection stays usable.
+    if attempt % 2:
+        assert connection.is_usable() or not finished
+    else:
+        assert not connection.is_usable()
+    if connection.is_usable():
         assert await connection.execute(COUNT) == 4
 
 
