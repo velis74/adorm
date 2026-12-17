@@ -1,7 +1,8 @@
 # Concepts
 
 ::: info Status
-adorm is pre-release. The [API reference](/ref/) lists what the installed version provides.
+adorm is beta and a work in progress: until 1.0 a minor release (0.x) can change the API. The
+[API reference](/ref/) lists what the installed version provides.
 :::
 
 An application describes a query or a model operation; a slot in a pool, served by a driver, runs it. This page covers
