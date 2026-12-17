@@ -29,8 +29,8 @@ from tests.clubmodels.clubs import Club
 from tests.library_data import in_thread
 
 WAITING = (
-    "SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%clubs_club%'"
-    " AND pid <> pg_backend_pid()"
+    "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    " AND query LIKE '%clubs_club%' AND pid <> pg_backend_pid()"
 )
 
 

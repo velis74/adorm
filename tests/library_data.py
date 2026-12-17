@@ -33,6 +33,6 @@ async def titles(queryset):
 
 
 WAITING = (
-    "SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%library_author%'"
-    " AND pid <> pg_backend_pid()"
+    "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    " AND query LIKE '%library_author%' AND pid <> pg_backend_pid()"
 )
