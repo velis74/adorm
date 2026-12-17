@@ -35,11 +35,6 @@ async def active_names() -> list[str]:
 
 [Quick start](/intro/quickstart) sets up a project and shows the API in one page.
 
-::: info Status
-adorm is beta and a work in progress: until 1.0 a minor release (0.x) can change the API. The
-[API reference](/ref/) lists what the installed version provides.
-:::
-
 ## Rationale
 
 Async Python applications (FastAPI, Starlette, Django's ASGI views) serve requests on an event loop. Many database

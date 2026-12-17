@@ -13,8 +13,6 @@ connection, so the event loop never runs synchronous database code. The API is m
 **Documentation: <https://docs.velis.si/adorm/>** ([quick start](https://docs.velis.si/adorm/intro/quickstart),
 [API reference](https://docs.velis.si/adorm/ref/), [changelog](https://docs.velis.si/adorm/intro/changelog))
 
-adorm is beta and a work in progress: until 1.0 a minor release (0.x) can change the API.
-
 ## Installation
 
 ```bash
