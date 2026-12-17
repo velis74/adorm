@@ -47,6 +47,7 @@ def test_every_generated_model_is_registered():
         "library.Loan",
         "library.Fine",
         "library.Reservation",
+        "library.Shortlist",
     ]
     for cls in MODELS:
         assert issubclass(cls, Model)

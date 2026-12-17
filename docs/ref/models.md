@@ -252,7 +252,8 @@ alias, regardless of the project's Django routers, and sees the session's open t
   `validate_unique` and `validate_constraints` switch the unique checks and the constraints off.
 - Errors raise [`ValidationError`](./exceptions) with `error_dict` (and `message_dict`) by adorm name: a field's
   errors under the field name, a foreign key's under its relation's name (`"club"`, not `"club_id"`), errors of the
-  whole model (`clean()`, a constraint that is not a unique constraint over one field) under `"__all__"`.
+  whole model (`clean()`, a constraint that is not a unique constraint over one field, also a unique constraint over
+  an expression such as `UniqueConstraint("club", Lower("name"))`) under `"__all__"`, as Django keys them.
 - Each error keeps Django's `message`, `code` and `params`: `"blank"`, `"max_length"` with `limit_value` and
   `show_value`, `"unique"` (one field) or `"unique_together"` (several), a constraint's `violation_error_code`. The
   field names of the `unique_check` param are adorm names; a Django model instance or class in `params` (`model`,
@@ -260,6 +261,9 @@ alias, regardless of the project's Django routers, and sees the session's open t
   plural message (Django's `ngettext_lazy`, as in `max_length`) is formatted.
 - Without errors, the values the validation cleaned (Django's `to_python()`, changes `clean()` made) are set on the
   instance's loaded fields; deferred fields stay deferred and `model_fields_set` does not change.
+- An instance built with `model_construct(**values)` is validated as well: the values pydantic did not check (raw
+  input, strings for dates) get the target's validation and Django's error codes. Recipe:
+  [Validating input](/howto/validating-input).
 
 ```python
 invoice = await Invoice.objects.get(number="2026-0001")

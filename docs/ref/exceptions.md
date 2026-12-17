@@ -241,7 +241,7 @@ and `sqlstate` it describes the violation; every driver over PostgreSQL gives th
 | `values` | the values of the key as text, in the order of `columns`, as PostgreSQL prints them; `()` when unknown |
 | `detail` | PostgreSQL's detail message, e.g. `Key (email)=(ana@example.com) already exists.` |
 | `model` | the label of the model whose table is `table_name`, e.g. `clubs.Membership` |
-| `fields` | the adorm field names of `columns` on `model`, in their order; a column that is no field (an index expression) is left out |
+| `fields` | the adorm field names of `columns` on `model`, in their order; a column that is no field (an index expression) is left out. For a unique constraint of `model` over expressions, the fields its expressions reference, in the order of their first reference |
 | `key` | property: `dict(zip(columns, values))`, `{}` when `values` is empty |
 
 An unknown value is `None`, or `()` for `columns`, `values` and `fields`. Values by violation:
@@ -268,6 +268,10 @@ An unknown value is `None`, or `()` for `columns`, `values` and `fields`. Values
 - The Django and the native PostgreSQL drivers find `model` among the installed Django models by their table,
   preferring a model registered with adorm. When no installed model has the table, `model` is `None` and `fields`
   empty.
+- A unique constraint over expressions names in `fields` every field its expressions reference:
+  `UniqueConstraint("club", Lower("name"), name="role_club_name_ci")` gives `columns`
+  `("club_id", "lower((name)::text)")` and `fields` `("club_id", "name")`. Without a Django model constraint of that
+  name (a unique index created in SQL), an expression column is left out of `fields`.
 - For the key of a referenced row (a delete or update of the row), `fields` is empty: PostgreSQL does not name the
   referenced table.
 

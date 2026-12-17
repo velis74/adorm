@@ -11,6 +11,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.contrib.postgres.fields import ArrayField
 from django.core.validators import MaxValueValidator, MinLengthValidator, MinValueValidator, RegexValidator
 from django.db import models, NotSupportedError
+from django.db.models.functions import Lower
 from django.utils import timezone
 
 from adorm import client_base, expose
@@ -203,3 +204,15 @@ class Reservation(models.Model):
     def save(self, *args, **kwargs):
         self.full_clean()
         super().save(*args, **kwargs)
+
+
+class Shortlist(models.Model):
+    """A reader's named list of books: a unique constraint on an expression (the name, case-insensitively)."""
+
+    reader = models.ForeignKey(Reader, on_delete=models.CASCADE, related_name="shortlists")
+    name = models.CharField(max_length=40)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint("reader", Lower("name"), name="library_shortlist_reader_name_ci"),
+        ]

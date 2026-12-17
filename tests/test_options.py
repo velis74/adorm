@@ -30,6 +30,7 @@ from adorm.executor.options import (
     block_options,
     check_options,
     resolve_options,
+    session_connection_options,
     session_options,
     set_session_options,
 )
@@ -291,6 +292,12 @@ async def test_layers_resolve_last_wins():
             resolved = resolve_options(session, pool)
             assert (resolved.acquire_timeout, resolved.commit_timeout) == (3, None)
             assert resolved.database == {"statement_timeout": 5}
+            with session_connection_options(session, statement_timeout=2) as layer:
+                assert layer == {"statement_timeout": 2}
+                with session_connection_options(session, lock_timeout=1):
+                    assert resolve_options(session, pool).database == {"statement_timeout": 2, "lock_timeout": 1}
+                assert resolve_options(unique_session(), pool).database == {"statement_timeout": 5}
+            assert resolve_options(session, pool).database == {"statement_timeout": 5}
         assert resolve_options(unique_session(), pool).database == {"statement_timeout": 30, "lock_timeout": 10}
     finally:
         session.set_options()

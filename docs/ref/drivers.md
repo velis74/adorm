@@ -982,7 +982,7 @@ Returns the adorm exception for `exc`, raised by Django or its database library 
 | `SynchronousOnlyOperation` | `InterfaceError` |
 | `django.db.models.ProtectedError`, `RestrictedError` | `ProtectedError`, `RestrictedError` with Django's message and the objects as [`model_row()`](#adorm-drivers-django-model-row-instance) values (`protected_objects`, `restricted_objects`) |
 | `OverflowError` with `vendor` SQLite (an integer outside SQLite's 64-bit range, raised by `sqlite3` while binding) | `DataError` |
-| anything else | [`wrap_driver_error(exc, details)`](/ref/exceptions#adorm-exceptions-wrap-driver-error-exc-details-none): the SQLSTATE of the psycopg error a `django.db` error carries, then the PEP 249 class name of Django's exception (SQLite, MySQL and Oracle report no SQLSTATE: `sqlstate` is `None`), else `DatabaseError`; an `IntegrityError` with the violation `vendor.integrity_details(exc)` reads (on PostgreSQL [`integrity_details(exc)`](#adorm-drivers-postgresql-integrity-details-exc)), the label of the model whose table it names as `model` ([`table_model()`](#adorm-drivers-django-translation-table-model-table)) and that model's adorm field names of the key's columns as `fields` ([`column_fields()`](#adorm-drivers-django-translation-column-fields-model-columns)), except for the key of a referenced row ([`references_key()`](#adorm-drivers-postgresql-references-key-detail)) |
+| anything else | [`wrap_driver_error(exc, details)`](/ref/exceptions#adorm-exceptions-wrap-driver-error-exc-details-none): the SQLSTATE of the psycopg error a `django.db` error carries, then the PEP 249 class name of Django's exception (SQLite, MySQL and Oracle report no SQLSTATE: `sqlstate` is `None`), else `DatabaseError`; an `IntegrityError` with the violation `vendor.integrity_details(exc)` reads (on PostgreSQL [`integrity_details(exc)`](#adorm-drivers-postgresql-integrity-details-exc)), the label of the model whose table it names as `model` ([`table_model()`](#adorm-drivers-django-translation-table-model-table)) and that model's adorm field names of the key's columns as `fields` ([`column_fields()`](#adorm-drivers-django-translation-column-fields-model-columns)), for a unique constraint over expressions of the columns its expressions reference ([`constraint_columns()`](#adorm-drivers-django-translation-constraint-columns-model-name)), except for the key of a referenced row ([`references_key()`](#adorm-drivers-postgresql-references-key-detail)) |
 
 ```python
 map_django_error(Author.DoesNotExist("Author matching query does not exist."))
@@ -1493,6 +1493,18 @@ field of that table (an index expression, a column of a parent's table) is left 
 column_fields(dj.Tagging, ["book_isbn"])                     # ('book_id',): db_column="book_isbn"
 column_fields(dj.Reservation, ["book_id", "copy"])           # ('book_id', 'copy_')
 column_fields(dj.Author, ["lower((slug)::text)", "name"])    # ('name',)
+```
+
+### `adorm.drivers.django.translation.constraint_columns(model, name)`
+
+Returns the columns of the fields that the expressions of the Django model `model`'s unique constraint `name`
+reference (`F()`, a field name, a `Q` lookup, nested in functions), in the order of their first reference; `None`
+when `model` has no unique constraint `name` over expressions (none of that name, or one over `fields=`).
+
+```python
+# UniqueConstraint("reader", Lower("name"), name="library_shortlist_reader_name_ci")
+constraint_columns(dj.Shortlist, "library_shortlist_reader_name_ci")   # ('reader_id', 'name')
+constraint_columns(dj.Reservation, "library_reservation_one_per_copy")  # None: fields=["book", "copy"]
 ```
 
 ### `adorm.drivers.django.translation.check_in_bulk_field(operation)`

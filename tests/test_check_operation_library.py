@@ -50,6 +50,7 @@ READER = "library.Reader"
 LOAN = "library.Loan"
 FINE = "library.Fine"
 RESERVATION = "library.Reservation"
+SHORTLIST = "library.Shortlist"
 CONTENT_TYPE = "contenttypes.ContentType"
 
 BOOK_DELETE = frozenset({BOOK, BOOK_AUTHORS, EDITION, TAGGING, NOTE_, PLACEMENT, LOAN, FINE, RESERVATION, CONTENT_TYPE})
@@ -231,7 +232,7 @@ def test_generated_models_carry_the_models_a_delete_reaches():
     assert Book._meta.delete_models == BOOK_DELETE
     assert User._meta.delete_models == USER_DELETE
     assert Loan._meta.delete_models == {LOAN, FINE}
-    assert Reader._meta.delete_models == {READER, LOAN, FINE, RESERVATION}
+    assert Reader._meta.delete_models == {READER, LOAN, FINE, RESERVATION, SHORTLIST}
     assert Author._meta.delete_models == {AUTHOR, BOOK_AUTHORS}
     assert Tag._meta.delete_models == {TAG, TAGGING}
     assert Shelf._meta.delete_models == {SHELF, PLACEMENT}

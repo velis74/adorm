@@ -29,6 +29,7 @@ Reference pages are grouped as in the Django documentation:
 | [Expressions, functions and aggregates](./expressions) | `F`, `Value`, `Q`, `Func` and its functions, aggregates, `Case`, `Subquery` |
 | [Model API](./models) | `Model`, `ModelMeta`, relation descriptors, `Manager` and `driver_method`, the model registry |
 | [Sessions](./sessions) | `create_session`, `current_session`, `Session`, `BoundModel`, the runner (`adorm.executor`) |
+| [Schema tenancy](./tenancy) | `SchemaTenancy`: a session per tenant schema, its profile hooks, `for_each()` (`adorm.tenancy`) |
 | [Pool and router](./pool) | `Pool`, `Router`, slots, leases and their request queues and event channels, held slots (`adorm.executor`) |
 | [Transactions](./transactions) | `atomic`, `Atomic`, `on_commit`, the active transactions of a context (`adorm.executor`) |
 | [Connection options and timeouts](./options) | `connection_options`, `timeout`, `Timeout`, the layers of options (`adorm.executor.options`) |

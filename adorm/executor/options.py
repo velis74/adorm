@@ -34,7 +34,9 @@ __all__ = [
     "check_hook_options",
     "check_options",
     "connection_options",
+    "option_overrides",
     "resolve_options",
+    "session_connection_options",
     "session_options",
     "set_session_options",
     "timeout",
@@ -157,6 +159,9 @@ def check_hook_options(result: Any, hook: str, profile_name: str) -> Mapping[str
 # Layers
 
 _block: ContextVar[Mapping[str, Any]] = ContextVar("adorm_connection_options", default=_EMPTY)
+_session_blocks: ContextVar[Mapping[tuple[str, str], Mapping[str, Any]]] = ContextVar(
+    "adorm_session_connection_options", default=_EMPTY
+)
 _sessions: dict[tuple[str, str], Mapping[str, Any]] = {}
 _sessions_lock = threading.Lock()
 
@@ -176,6 +181,24 @@ def connection_options(**options: Any) -> Iterator[Mapping[str, Any]]:
         yield layer
     finally:
         _block.reset(token)
+
+
+@contextmanager
+def session_connection_options(session: Session, **options: Any) -> Iterator[Mapping[str, Any]]:
+    """Set connection options of ``session`` only for the ``with`` block (a synchronous ``with``).
+
+    The block's options replace those of enclosing blocks of the same session, of `connection_options()` blocks, of the
+    session and of the profile with the same names; other sessions' operations in the block do not see them. The value
+    bound by ``as`` is the session's block layer in effect inside the block. Raises `ValueError` as `check_options()`.
+    """
+    checked = check_options(options)
+    layers = _session_blocks.get()
+    layer = MappingProxyType({**layers.get(session.key, _EMPTY), **checked})
+    token = _session_blocks.set(MappingProxyType({**layers, session.key: layer}))
+    try:
+        yield layer
+    finally:
+        _session_blocks.reset(token)
 
 
 def block_options() -> Mapping[str, Any]:
@@ -222,11 +245,19 @@ class ResolvedOptions:
         return MappingProxyType({name: value for name, value in merged.items() if value is not None})
 
 
+def option_overrides(session: Session) -> Mapping[str, Any]:
+    """The options that replace the profile's for ``session`` in the current context: the session's, replaced by
+    those of the enclosing `connection_options()` blocks, replaced by those of the enclosing
+    `session_connection_options()` blocks of ``session``."""
+    return MappingProxyType(
+        {**session_options(session), **_block.get(), **_session_blocks.get().get(session.key, _EMPTY)}
+    )
+
+
 def resolve_options(session: Session, pool: Pool) -> ResolvedOptions:
     """The options in effect in the current context for ``session`` on ``pool``: the profile's options (its pool's
-    ``acquire_timeout`` and ``commit_timeout`` and ``pool.options``), replaced by the session's, replaced by those of
-    the enclosing blocks."""
-    overrides = {**session_options(session), **_block.get()}
+    ``acquire_timeout`` and ``commit_timeout`` and ``pool.options``), replaced by `option_overrides()`."""
+    overrides = dict(option_overrides(session))
     acquire_timeout = overrides.pop("acquire_timeout", pool.acquire_timeout)
     commit_timeout = overrides.pop("commit_timeout", pool.commit_timeout)
     merged = {**pool.options, **overrides}

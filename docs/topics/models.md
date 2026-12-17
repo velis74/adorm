@@ -319,6 +319,10 @@ except adorm.ValidationError as exc:
 A model's `save()` that calls `full_clean()` raises the same errors from `save()` and `objects.create()` on the
 Django driver.
 
+Input that may be wrong is validated with `Model.model_construct(**values)` (no pydantic validation) and
+`full_clean()`, so the errors carry Django's codes instead of pydantic's; see the recipe
+[Validating input](/howto/validating-input).
+
 See [`full_clean()`](/ref/models#full-clean-exclude-none-validate-unique-true-validate-constraints-true) in the Model
 API for the instance it validates and the error keys.
 

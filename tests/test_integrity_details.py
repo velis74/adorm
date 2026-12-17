@@ -6,18 +6,21 @@ same values. Through the drivers, the model and its adorm field names of the key
 import datetime
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import asyncpg
 import pytest
 
-from django.db import connection, IntegrityError as DjangoIntegrityError, transaction
+from django.db import connection, IntegrityError as DjangoIntegrityError, models, transaction
+from django.db.models.functions import Lower
 
 from adorm import ConnectionProfile
 from adorm.drivers.django.driver import map_django_error
+from adorm.drivers.django.translation import constraint_columns
 from adorm.exceptions import IntegrityError
 from adorm.executor import Pool, Router, set_runner
 from tests.djangoproject.library import models as dj
-from tests.generated.library import Reader, Reservation, Tag, Tagging
+from tests.generated.library import Reader, Reservation, Shortlist, Tag, Tagging
 from tests.library_data import DUNE, in_thread
 
 SETUP = [
@@ -288,3 +291,31 @@ async def test_the_key_of_a_referenced_row_names_no_field(library, pool):
     # The key is the reader's, the table the loan's: its own ``id`` column is not the violated key.
     assert (exc.table_name, exc.model, exc.columns, exc.fields) == ("library_loan", "library.Loan", ("id",), ())
     assert pool.in_use == 0
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_a_unique_constraint_on_an_expression_names_the_fields_it_references(library, pool):
+    reader = library["reader"]
+    await Shortlist.objects.create(reader_id=reader, name="Summer")
+    with pytest.raises(IntegrityError) as raised:
+        await Shortlist.objects.create(reader_id=reader, name="SUMMER")
+    exc = raised.value
+    assert (exc.constraint_name, exc.model) == ("library_shortlist_reader_name_ci", "library.Shortlist")
+    assert (exc.columns[0], exc.fields) == ("reader_id", ("reader_id", "name"))
+    assert pool.in_use == 0
+
+
+def test_constraint_columns_reads_lookup_keys_and_expressions_not_values():
+    def columns_of(*expressions):
+        constraint = models.UniqueConstraint(*expressions, name="checked")
+        meta = SimpleNamespace(constraints=[constraint], get_field=dj.Reader._meta.get_field)
+        return constraint_columns(SimpleNamespace(_meta=meta), "checked")
+
+    def flag(*args, **lookups):
+        return models.Case(models.When(*args, **lookups, then=models.Value(1)), default=models.Value(0))
+
+    assert columns_of(Lower("name"), flag(models.Q(name="email"))) == ("name",)
+    assert columns_of(flag(name__startswith="id")) == ("name",)
+    assert columns_of(flag(name=models.F("email"))) == ("name", "email")
+    assert columns_of(Lower("name"), flag(shortlists__name="x")) == ("name",)
+    assert constraint_columns(dj.Reader, "no_such_constraint") is None

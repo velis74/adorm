@@ -179,6 +179,41 @@ def column_fields(model: type[dj.Model], columns: Iterable[str]) -> tuple[str, .
     return tuple(names[column] for column in columns if column in names)
 
 
+def constraint_columns(model: type[dj.Model], name: str | None) -> tuple[str, ...] | None:
+    """The columns of the fields that the expressions of ``model``'s unique constraint ``name`` reference, in the order
+    of their first reference (``UniqueConstraint("club", Lower("name"))``: ``club_id``, ``name``); ``None`` when
+    ``model`` has no unique constraint ``name`` over expressions."""
+    constraint = next((c for c in model._meta.constraints if c.name == name), None) if name else None
+    if not isinstance(constraint, dj.UniqueConstraint) or not constraint.expressions:
+        return None
+    columns: dict[str, None] = {}
+
+    def reference(path: str) -> None:
+        with contextlib.suppress(FieldDoesNotExist):
+            column = getattr(model._meta.get_field(path.split("__")[0]), "column", None)
+            if column is not None:
+                columns.setdefault(column)
+
+    pending: list[Any] = list(reversed(constraint.expressions))
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dj.F):
+            reference(node.name)
+        elif isinstance(node, dj.Q):
+            # A lookup's key names a field; its value is a field reference only as an expression.
+            for child in reversed(node.children):
+                if isinstance(child, tuple):
+                    key, value = child
+                    if hasattr(value, "resolve_expression"):
+                        pending.append(value)
+                    pending.append(dj.F(key))
+                else:
+                    pending.append(child)
+        elif hasattr(node, "get_source_expressions"):
+            pending.extend(reversed([source for source in node.get_source_expressions() if source is not None]))
+    return tuple(columns)
+
+
 def _adorm_model(model: type[dj.Model] | None) -> Any:
     if model is None:
         return None

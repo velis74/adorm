@@ -13,10 +13,12 @@ from adorm.executor.options import (
     check_hook_options,
     check_options,
     MAX_TIMEOUT_OPTION,
+    option_overrides,
     resolve_options,
     ResolvedOptions,
     ROLE_OPTION,
     SEARCH_PATH_OPTION,
+    session_connection_options,
     session_options,
     set_session_options,
     TIMEOUT_OPTIONS,
@@ -55,7 +57,8 @@ Layers, from first to last; a later layer overrides an earlier one:
 2. the options the profile's `on_acquire` hook returns for the slot's lease
    ([`check_hook_options()`](#adorm-executor-options-check-hook-options-result-hook-profile-name));
 3. the session ([`Session.set_options()`](/ref/sessions#set-options-options));
-4. the enclosing `connection_options()` blocks, innermost last.
+4. the enclosing `connection_options()` blocks, innermost last;
+5. the enclosing `session_connection_options()` blocks of the session, innermost last.
 
 When a layer's option ends, the slot sets the value of the layer below it, the database's default only when no layer
 below sets the option.
@@ -187,6 +190,25 @@ check_hook_options("alice", "on_acquire", "default")              # TypeError
 
 The options of the enclosing `connection_options()` blocks of the current context, a read-only mapping.
 
+### `adorm.executor.options.session_connection_options(session, **options)`
+
+A synchronous context manager like `connection_options()` whose options apply to the operations of `session` only.
+They override those of the same names in enclosing blocks of the session, in `connection_options()` blocks, the
+session and the profile; other sessions' operations in the block keep their options. `as` binds the session's block
+layer in effect inside the block. Values are checked as in `check_options()`.
+
+```python
+with session_connection_options(session, search_path=("org_a", "public")):
+    await session.bind(Member).count()            # SET search_path = org_a, public
+    await other.bind(Member).count()              # other's search path
+```
+
+### `adorm.executor.options.option_overrides(session)`
+
+The options that override the profile's for `session` in the current context, a read-only mapping: the session's,
+then those of the enclosing `connection_options()` blocks, then those of the enclosing `session_connection_options()`
+blocks of `session`. `None` values included.
+
 ### `adorm.executor.options.session_options(session)`
 
 The options set on `session`, the same as [`Session.options`](/ref/sessions#options).
@@ -199,8 +221,7 @@ checked options. Thread-safe.
 ### `adorm.executor.options.resolve_options(session, pool)`
 
 The [`ResolvedOptions`](#adorm-executor-options-resolvedoptions) in effect in the current context for `session` on
-`pool`: the pool's `acquire_timeout`, `commit_timeout` and `options`, overridden by the session's options, then by
-those of the enclosing blocks.
+`pool`: the pool's `acquire_timeout`, `commit_timeout` and `options`, overridden by `option_overrides(session)`.
 
 ```python
 with adorm.connection_options(statement_timeout=5):

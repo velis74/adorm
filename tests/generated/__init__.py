@@ -23,5 +23,6 @@ MODELS: tuple[type[Model], ...] = (
     library.Loan,
     library.Fine,
     library.Reservation,
+    library.Shortlist,
 )
 """Every generated model class."""
