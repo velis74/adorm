@@ -1,7 +1,8 @@
 # Changelog
 
-## 0.1.3 - 2026-12-16
+## 0.1.3 - 2026-12-17
 
+- Development status: beta (package classifier `Development Status :: 4 - Beta`).
 - `adorm.tenancy.SchemaTenancy(*, profile=, session_prefix=, tenant_models=, shared_schemas=)`: a session per tenant
   schema (`session(schema)`, `current_schema()`, `session_schema()`), `use(schema)` to make a tenant session current and
   `use_in_transaction(schema)` to switch the current session's schema inside one transaction (`SET LOCAL search_path`

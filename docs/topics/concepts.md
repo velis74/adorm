@@ -1,9 +1,5 @@
 # Concepts
 
-::: info Status
-adorm is pre-release. The [API reference](/ref/) lists what the installed version provides.
-:::
-
 An application describes a query or a model operation; a slot in a pool, served by a driver, runs it. This page covers
 sessions, slots, the pool and drivers.
 
