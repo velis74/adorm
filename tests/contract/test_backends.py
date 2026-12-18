@@ -59,7 +59,10 @@ async def insert(conn, name):
     return await conn.execute(RawQuery(f"INSERT INTO {TABLE} (name) VALUES ($1)", (name,)))
 
 
-ACTIVE = "SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND query LIKE $1 AND pid <> pg_backend_pid()"
+ACTIVE = (
+    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND state = 'active'"
+    " AND query LIKE $1 AND pid <> pg_backend_pid()"
+)
 
 
 async def wait_until_active(monitor, marker, timeout=10):

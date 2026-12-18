@@ -23,8 +23,8 @@ pytestmark = pytest.mark.django_db(transaction=True)
 REPEAT = range(3)
 START = datetime.datetime(2026, 3, 2, 7, 0, tzinfo=datetime.UTC)
 TAG_WAITING = (
-    "SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%activities_tag%'"
-    " AND pid <> pg_backend_pid()"
+    "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    " AND query LIKE '%activities_tag%' AND pid <> pg_backend_pid()"
 )
 MEMBER_WAITING = TAG_WAITING.replace("activities_tag", "clubs_member")
 CLUB_WAITING = TAG_WAITING.replace("activities_tag", "clubs_club")
