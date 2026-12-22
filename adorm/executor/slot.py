@@ -679,6 +679,10 @@ class Slot:
                 self._current = self._queue.popleft()
                 await self._run(*self._current)
                 self._current = None
+        except asyncio.CancelledError:
+            # No request runs any more: a lease being released (`_return()`) stops waiting for one.
+            self._idle.set()
+            raise
         except Exception as exc:
             logger.exception("serving %r failed", self)
             self._fail_outstanding(InterfaceError(f"{self!r} stopped serving requests: {exc}"))
