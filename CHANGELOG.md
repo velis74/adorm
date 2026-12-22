@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.6 - 2026-12-22
+
+- Native driver in a `TestCase`: `in_transaction()` is true inside the atomic block of a write outside a transaction,
+  as in production, so `update_or_create()` outside a transaction no longer raises `TransactionManagementError`
+  (`select_for_update cannot be used outside of a transaction.`). The block is a savepoint in the operation's
+  savepoint. `AsyncpgConnection.in_transaction_block()` is removed; `Writer.atomic()` asks `in_transaction()` and
+  opens its own transaction through `_begin_block()`, `_commit_block()` and `_rollback_block()`.
+
 ## 0.1.5 - 2026-12-22
 
 - Test session proxy (`adorm.testing.pgproxy`): a `Flush` no longer keeps a client's turn open. psycopg's pipeline mode

@@ -250,7 +250,7 @@ class Writer:
         rollback-only, as Django's ``needs_rollback``.
         """
         connection = self.connection
-        if connection.in_transaction_block():
+        if connection.in_transaction():
             if not savepoint:
                 statements = connection._statements
                 try:
@@ -275,14 +275,14 @@ class Writer:
             await connection._command(f"RELEASE SAVEPOINT {name}")
             return
         try:
-            await connection._command(connection._begin)
+            await connection._begin_block()
             yield
         except asyncio.CancelledError:
             connection._usable = False
             raise
         except BaseException:
             try:
-                await connection._command("ROLLBACK")
+                await connection._rollback_block()
             except asyncio.CancelledError:
                 connection._usable = False
                 raise
@@ -290,7 +290,7 @@ class Writer:
                 connection._usable = False
             raise
         try:
-            status = await connection._command("COMMIT")
+            status = await connection._commit_block()
         except asyncio.CancelledError:
             # The outcome of the COMMIT is not known; the connection is not reused.
             connection._usable = False

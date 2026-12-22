@@ -380,7 +380,7 @@ left.
 | `listen()` | raises `NotSupportedError` with [`NO_NOTIFICATIONS`](#adorm-testing-django-no-notifications) |
 | `call_hook(hook, ...)` | a statement the hook runs on `conn` raises `NotSupportedError`: its effect on the session would reach every slot |
 | `close()` | rolls back an open transaction while the test runs, with those begun inside it, which raise `TransactionOverlapError` on their next call; closes the asyncpg connection, the session stays open |
-| `in_transaction()` | whether the connection's own transaction is open; `in_transaction_block()` is always true: every statement runs inside the test's transaction |
+| `in_transaction()` | as in production: true inside the connection's own transaction and inside the atomic block of a write (`update_or_create()`, a write of several statements), which outside a transaction is a savepoint in the operation's savepoint; the test's transaction does not count |
 | `holds_session`, `session_holds` | as on [`SharedConnectionMixin`](#adorm-testing-django-sharedconnectionmixin) |
 
 ## The test proxy

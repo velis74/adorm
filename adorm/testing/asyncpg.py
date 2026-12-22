@@ -172,7 +172,8 @@ class SharedAsyncpgMixin:
     - A profile with ``params`` that differ from the wrapper's settings or a ``connect`` hook cannot attach; SQL a
       profile hook runs raises `NotSupportedError`; ``listen()`` raises `NotSupportedError`.
 
-    `in_transaction()` follows the connection's own transaction, not the session's.
+    `in_transaction()` follows the connection's own transaction, not the session's: true inside a transaction and
+    inside a write's atomic block, which outside a transaction runs in a savepoint of its own, as in production.
     """
 
     abandons_on_loop = True
@@ -194,6 +195,7 @@ class SharedAsyncpgMixin:
         self._cancel_waiting: Any = None
         self._current: Any = None
         self._transaction: str | None = None
+        self._block: str | None = None
         self._failed = False
         self._overlap: TransactionOverlapError | None = None
         self._session_options: dict[str, Any] = {}
@@ -219,10 +221,7 @@ class SharedAsyncpgMixin:
         return self._holds
 
     def in_transaction(self) -> bool:
-        return self._transaction is not None
-
-    def in_transaction_block(self) -> bool:
-        return True
+        return self._transaction is not None or self._block is not None
 
     # Holding the session
 
@@ -323,6 +322,7 @@ class SharedAsyncpgMixin:
                 try:
                     result = await super()._execute(operation)  # type: ignore[misc]
                 except BaseException as exc:
+                    self._block = None  # rolled back with the operation's savepoint
                     self._rollback_only = None
                     await self._undo(name)
                     if retried or not self._usable:
@@ -421,6 +421,22 @@ class SharedAsyncpgMixin:
             finally:
                 self._ended()
                 self._shared.forget_options()
+
+    async def _begin_block(self) -> None:
+        """The atomic block of a write outside a transaction: a savepoint in the operation's savepoint."""
+        name = f"adorm_block_{next(_ids)}"
+        await self._raw(f"SAVEPOINT {name}")
+        self._block = name
+
+    async def _commit_block(self) -> str:
+        name, self._block = self._block, None
+        await self._raw(f"RELEASE SAVEPOINT {name}")
+        return "COMMIT"
+
+    async def _rollback_block(self) -> None:
+        name, self._block = self._block, None
+        if name is not None:
+            await self._undo(name)
 
     def _ended(self) -> None:
         if self in self._shared.transactions:
