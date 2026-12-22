@@ -315,7 +315,9 @@ and `PORT` of the proxy, set in `wrapper.settings_dict` only while it connects, 
 clones of the settings (parallel workers, `_nodb_cursor()`) keep the server's address. Only a wrapper whose
 `settings_dict` is the alias's `DATABASES` entry is routed, not one with settings of its own (the Django driver's slots
 outside a `TestCase`, `_nodb_cursor()`) or with `get_new_connection()` replaced on the instance (a hook that opens
-the connection would run twice). A connection with
+the connection would run twice). When the reconnect fails, a warning is logged and the wrapper keeps its direct
+connection; the native driver's slots of a `TestCase` then raise `NotSupportedError` with
+[`NOT_ROUTED`](#adorm-testing-asyncpg-not-routed). A connection with
 `OPTIONS["pool"]`, an `sslmode` that requires SSL, of another backend than PostgreSQL or already through the proxy is
 left as it is. `adorm.drivers.asyncpg.driver` connects it to Django's `connection_created` signal
 (`dispatch_uid="adorm.drivers.asyncpg.route_test_connection"`).

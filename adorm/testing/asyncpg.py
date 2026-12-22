@@ -103,7 +103,8 @@ def route_test_connection(wrapper: Any) -> None:
     Django's ``connect()`` runs again with ``HOST`` and ``PORT`` of the proxy, set in ``wrapper.settings_dict`` only
     while it connects, and the direct connection is closed. Only a wrapper with the alias's ``DATABASES`` entry as its
     ``settings_dict`` and Django's own ``get_new_connection()`` is routed. A connection with ``OPTIONS["pool"]`` or an
-    ``sslmode`` that requires SSL is left as it is: the proxy reaches the server without SSL."""
+    ``sslmode`` that requires SSL is left as it is: the proxy reaches the server without SSL. When the reconnect fails,
+    a warning is logged and the wrapper keeps its direct connection."""
     from django.db import connections
 
     if wrapper.vendor != "postgresql" or not in_test_environment() or not routes_alias(wrapper.alias):
@@ -122,9 +123,20 @@ def route_test_connection(wrapper: Any) -> None:
     settings["HOST"], settings["PORT"] = proxy.host, str(proxy.port)
     try:
         wrapper.connect()
+    except Exception:
+        # The direct connection stays the wrapper's; a TestCase's asyncpg slots then raise NOT_ROUTED.
+        logger.warning(
+            "reconnecting %r through %r failed; it stays connected directly", wrapper.alias, proxy, exc_info=True
+        )
+        routed = wrapper.connection
+        if routed is not None and routed is not raw:
+            with contextlib.suppress(Exception):
+                routed.close()
+        wrapper.connection = raw
+        return
     finally:
         settings["HOST"], settings["PORT"] = host, port
-        raw.close()
+    raw.close()
 
 
 def _cause(exc: BaseException, kind: type[BaseException]) -> bool:

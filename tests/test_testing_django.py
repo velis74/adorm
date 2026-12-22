@@ -1882,3 +1882,22 @@ def test_djangos_parallel_test_runner_is_unaffected():
     assert "Cloning test database for alias 'default'" in output
     assert "Ran 4 tests" in output
     assert "OK" in output
+
+
+def test_a_connection_the_proxy_cannot_take_stays_connected_directly(monkeypatch, caplog, django_db_blocker):
+    import adorm.testing.asyncpg as test_mode
+
+    unreachable = SimpleNamespace(host="/nonexistent/adorm-pgproxy", port=5432)
+    monkeypatch.setattr(test_mode, "session_proxy", lambda *_args: unreachable)
+    wrapper = connections.create_connection("default")
+    with django_db_blocker.unblock():
+        try:
+            wrapper.ensure_connection()
+            assert wrapper.settings_dict["HOST"] != unreachable.host
+            with wrapper.cursor() as cursor:
+                cursor.execute("SELECT 1")
+                assert cursor.fetchone() == (1,)
+            assert proxy_at(wrapper.connection.info.host) is None
+        finally:
+            wrapper.close()
+    assert "stays connected directly" in caplog.text
