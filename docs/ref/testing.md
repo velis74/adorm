@@ -407,8 +407,9 @@ directory, `host`, with port `port` (`5432`); `close()` stops it, ends every ses
   `ParameterStatus` also goes to every other client; `NoticeResponse` and `NotificationResponse` outside a turn go to
   every client.
 - A `CancelRequest` with a client's key cancels the running statement only while that client holds the turn.
-- A client that disconnects during its turn has the turn closed: a running statement is cancelled, a `COPY FROM
-  STDIN` fails, an open batch ends with a `Sync`; the replies are discarded. A `Terminate` of an attached client ends
+- A client that disconnects during its turn has the turn closed: a running statement is cancelled (also one an
+  `Execute` without a `Sync` started), a `COPY FROM STDIN` fails, an open batch ends with a `Sync`; the replies are
+  discarded. A `Terminate` of an attached client ends
   only its connection.
 - SSL and GSSAPI encryption requests are refused (`N`); the socket is local.
 

@@ -18,8 +18,9 @@ outside a turn go to all clients. A ``Terminate`` of an attached client ends onl
 
 A ``CancelRequest`` with a client's key cancels the server's running statement only while that client holds the turn;
 the next turn starts once the server has taken the request. A client that disconnects during its turn has the turn
-closed for it: a running statement is cancelled, a ``COPY FROM STDIN`` fails, a ``Sync`` ends an open batch, and the
-replies are discarded. SSL and GSSAPI encryption requests are refused: the socket is local.
+closed for it: a running statement is cancelled (also one an ``Execute`` without a ``Sync`` started), a ``COPY FROM
+STDIN`` fails, a ``Sync`` ends an open batch, and the replies are discarded. SSL and GSSAPI encryption requests are
+refused: the socket is local.
 """
 
 from __future__ import annotations
@@ -235,7 +236,8 @@ class _Session:
         if self.holder is not client or self.closed:
             return
         try:
-            if self.owed > 0:
+            if self.owed > 0 or client.batch:
+                # A statement may run: one answered by a Sync or one an Execute sent without a Sync started.
                 await self.cancel()
             if self.copy_in:
                 self.writer.write(_COPY_FAIL)

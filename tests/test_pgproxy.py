@@ -288,3 +288,48 @@ async def test_psycopgs_pipeline_ends_its_turn(proxy):
     finally:
         await attached.close()
         await owner.close()
+
+
+@contextlib.asynccontextmanager
+async def raw_attached(proxy, owner):
+    """A protocol-level client attached to ``owner``'s session: yields its writer once the session is ready."""
+    reader, writer = await asyncio.open_unix_connection(os.path.join(proxy.host, f".s.PGSQL.{proxy.port}"))
+    parameters = {**credentials(proxy), ATTACH_PARAMETER: str(owner.get_server_pid())}
+    body = struct.pack("!I", 196608) + b"".join(f"{k}\0{v}\0".encode() for k, v in parameters.items()) + b"\0"
+    writer.write(struct.pack("!I", len(body) + 4) + body)
+    while True:
+        kind = await reader.readexactly(1)
+        length = struct.unpack("!I", await reader.readexactly(4))[0]
+        await reader.readexactly(length - 4)
+        if kind == b"Z":
+            break
+    try:
+        yield writer
+    finally:
+        writer.close()
+
+
+def message(kind, body=b""):
+    return kind + struct.pack("!I", len(body) + 4) + body
+
+
+def execute_without_sync(sql):
+    """``Parse``, ``Bind`` and ``Execute`` of ``sql`` in the unnamed statement and portal, then ``Flush``."""
+    return (
+        message(b"P", b"\0" + sql.encode() + b"\0" + struct.pack("!H", 0))
+        + message(b"B", b"\0\0" + struct.pack("!HHH", 0, 0, 0))
+        + message(b"E", b"\0" + struct.pack("!I", 0))
+        + message(b"H")
+    )
+
+
+async def test_a_statement_of_a_batch_a_client_leaves_without_a_sync_is_cancelled(proxy):
+    async with session(proxy, attached=0) as (owner,):
+        async with raw_attached(proxy, owner) as writer:
+            writer.write(execute_without_sync("SELECT pg_sleep(10)"))
+            await writer.drain()
+            await asyncio.sleep(0.2)
+        started = time.monotonic()
+        async with asyncio.timeout(8):
+            assert await owner.fetchval("SELECT 1") == 1
+        assert time.monotonic() - started < 3
