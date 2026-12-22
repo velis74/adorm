@@ -9,7 +9,7 @@ and `TransactionTestCase` without changes to the test classes:
 | `adorm.testing.shared` | [`SharedSession`](#adorm-testing-shared-sharedsession-test): the test's database session as the slots of every driver share it |
 | `adorm.testing.django` | the test mode of the [Django driver](/topics/django-driver) and the lookup of the test's connection |
 | `adorm.testing.asyncpg` | the test mode of the [native PostgreSQL driver](/topics/postgresql-driver) |
-| `adorm.testing.pgproxy` | [`SessionProxy`](#adorm-testing-pgproxy-sessionproxy-server-host-server-port-none), the PostgreSQL protocol proxy the native driver's test mode attaches through |
+| `adorm.testing.pgproxy` | [`SessionProxy`](#adorm-testing-pgproxy-sessionproxy-server-host-server-port-none-batch-timeout-batch-timeout), the PostgreSQL protocol proxy the native driver's test mode attaches through |
 | `adorm.testing.clone` | [`ClonedDatabaseTestCase`](#adorm-testing-clone-cloneddatabasetestcase): test classes on a clone of the test database |
 
 The [testing topic](/topics/testing) shows them in use. `adorm.testing`, `adorm.testing.shared` and
@@ -303,19 +303,22 @@ connection, with either driver.
 
 `adorm.testing.asyncpg` is the test mode of [`AsyncpgDriver`](/ref/drivers#adorm-drivers-asyncpg-asyncpgdriver).
 Inside a `TestCase` its connections are asyncpg connections attached through the process's
-[`SessionProxy`](#adorm-testing-pgproxy-sessionproxy-server-host-server-port-none) to the session of the test's
-Django connection.
+[`SessionProxy`](#adorm-testing-pgproxy-sessionproxy-server-host-server-port-none-batch-timeout-batch-timeout)
+to the session of the test's Django connection.
 
 ### `adorm.testing.asyncpg.route_test_connection(wrapper)`
 
 Reconnects Django's connection wrapper `wrapper`, just connected, through the process's proxy
 ([`session_proxy()`](#adorm-testing-pgproxy-session-proxy-server-host-server-port)) in Django's test environment when
 [`routes_alias()`](#adorm-testing-asyncpg-routes-alias-alias) its alias. Django's `connect()` runs again with `HOST`
-and `PORT` of the proxy, set in `wrapper.settings_dict` only while it connects, and the direct connection is closed;
-clones of the settings (parallel workers, `_nodb_cursor()`) keep the server's address. Only a wrapper whose
+and `PORT` of the proxy, in a copy of `wrapper.settings_dict` that the wrapper uses only while it connects, and the
+direct connection is closed; the alias's `DATABASES` entry, which the wrappers of every thread share, and clones of it
+(parallel workers, `_nodb_cursor()`) keep the server's address. Only a wrapper whose
 `settings_dict` is the alias's `DATABASES` entry is routed, not one with settings of its own (the Django driver's slots
 outside a `TestCase`, `_nodb_cursor()`) or with `get_new_connection()` replaced on the instance (a hook that opens
-the connection would run twice). A connection with
+the connection would run twice). When the reconnect fails, a warning is logged and the wrapper keeps its direct
+connection; the native driver's slots of a `TestCase` then raise `NotSupportedError` with
+[`NOT_ROUTED`](#adorm-testing-asyncpg-not-routed). A connection with
 `OPTIONS["pool"]`, an `sslmode` that requires SSL, of another backend than PostgreSQL or already through the proxy is
 left as it is. `adorm.drivers.asyncpg.driver` connects it to Django's `connection_created` signal
 (`dispatch_uid="adorm.drivers.asyncpg.route_test_connection"`).
@@ -385,13 +388,18 @@ left.
 `adorm.testing.pgproxy` is a PostgreSQL protocol (version 3) proxy on which several client connections share one
 server session.
 
-### `adorm.testing.pgproxy.SessionProxy(server_host="", server_port=None)`
+### `adorm.testing.pgproxy.SessionProxy(server_host="", server_port=None, *, batch_timeout=BATCH_TIMEOUT)`
 
 A proxy to the PostgreSQL server at `server_host` (a host name, an IP address or the directory of the server's Unix
 socket; empty for the local socket in `/run/postgresql`, `/var/run/postgresql` or `/tmp`) and `server_port`
 (default `5432`). `start()` starts its thread and returns once it listens on a Unix socket in a new private temporary
-directory, `host`, with port `port` (`5432`); `close()` stops it, ends every session and removes the directory.
-`has_session(pid)` tells whether a session of the server process `pid` is open on it.
+directory, `host`, with port `port` (`5432`); `close()` stops it, ends every session and removes the directory. The
+directory's name carries the process id (`adorm-pgproxy-pid<pid>-…`); `start()` first removes the current user's
+directories of processes that no longer exist, left by a process that ended without `close()` (`SIGKILL`,
+`os._exit()`), and the current user's `adorm-pgproxy-*` directories without a process id that are older than 60
+seconds and whose socket refuses connections.
+`has_session(pid)` tells whether a session of the server process `pid` is open on it. `batch_timeout` (seconds,
+`None` for no limit) bounds a wait for a turn held by an open batch ([`TurnHeldError`](#adorm-testing-pgproxy-turnhelderror)).
 
 | Client | Gets |
 |---|---|
@@ -399,16 +407,35 @@ directory, `host`, with port `port` (`5432`); `close()` stops it, ends every ses
 | with `ATTACH_PARAMETER=<pid>` | the session of that server process without authenticating: the session's current `ParameterStatus` values, a `BackendKeyData` with the real process id and a secret key of its own, the session's transaction status. An unknown process id is refused with SQLSTATE `08004` |
 
 - The clients take turns. A turn starts with a client's first message and ends with the `ReadyForQuery` that answers
-  its last `Sync`, `Query` or `FunctionCall`; extended-protocol messages sent without a `Sync` (`Parse`, `Describe`,
-  `Flush` while asyncpg prepares a statement) keep the turn until the `Sync` follows.
+  its last `Sync`, `Query` or `FunctionCall`; `Parse`, `Bind`, `Describe`, `Execute` and `Close` sent without a `Sync`
+  (asyncpg's `Parse` and `Describe` while it prepares a statement) keep the turn until the `Sync` follows. A
+  `Flush` takes no turn: outside the client's turn it is passed on at once, as psycopg's pipeline mode sends one after
+  its `Sync`.
 - Within a turn every server message goes to the client that holds it, `COPY` in both directions included.
   `ParameterStatus` also goes to every other client; `NoticeResponse` and `NotificationResponse` outside a turn go to
   every client.
 - A `CancelRequest` with a client's key cancels the running statement only while that client holds the turn.
-- A client that disconnects during its turn has the turn closed: a running statement is cancelled, a `COPY FROM
-  STDIN` fails, an open batch ends with a `Sync`; the replies are discarded. A `Terminate` of an attached client ends
+- A client that disconnects during its turn has the turn closed: a running statement is cancelled (also one an
+  `Execute` without a `Sync` started), a `COPY FROM STDIN` fails, an open batch ends with a `Sync`; the replies are
+  discarded. A `Terminate` of an attached client ends
   only its connection.
 - SSL and GSSAPI encryption requests are refused (`N`); the socket is local.
+
+### `adorm.testing.pgproxy.BATCH_TIMEOUT`
+
+`30.0`: the seconds a client waits for a turn whose holder keeps an open batch (`Parse`, `Bind`, `Describe`,
+`Execute` or `Close` sent without a `Sync`) with no message in either direction, while no `ReadyForQuery` is owed and
+every `Execute` of the batch has completed (`CommandComplete`, `EmptyQueryResponse`, `PortalSuspended` or
+`ErrorResponse`). A statement that runs, also one an `Execute` with a `Flush` and no `Sync` started (psycopg's
+pipeline mode), does not count. Such a batch is left by a client call that failed or was cancelled between its
+messages, as asyncpg after an argument it cannot encode, and would otherwise keep every other client waiting.
+
+### `adorm.testing.pgproxy.TurnHeldError`
+
+Raised in the proxy for a client whose wait passed `batch_timeout`: the proxy logs it (logger
+`adorm.testing.pgproxy`), sends the waiting client a `FATAL` error with SQLSTATE `55P03` whose message names the client
+that holds the turn (owner or attached, with its `application_name`) and the backend, and ends the waiting client's
+connection. The holder keeps its turn.
 
 ### `adorm.testing.pgproxy.ATTACH_PARAMETER`
 

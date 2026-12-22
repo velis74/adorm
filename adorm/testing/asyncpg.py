@@ -100,10 +100,11 @@ def route_test_connection(wrapper: Any) -> None:
     """Reconnect Django's connection wrapper ``wrapper``, just connected, through the process's test proxy
     (`adorm.testing.pgproxy.session_proxy()`) in Django's test environment when `routes_alias()` its alias.
 
-    Django's ``connect()`` runs again with ``HOST`` and ``PORT`` of the proxy, set in ``wrapper.settings_dict`` only
-    while it connects, and the direct connection is closed. Only a wrapper with the alias's ``DATABASES`` entry as its
-    ``settings_dict`` and Django's own ``get_new_connection()`` is routed. A connection with ``OPTIONS["pool"]`` or an
-    ``sslmode`` that requires SSL is left as it is: the proxy reaches the server without SSL."""
+    Django's ``connect()`` runs again with ``HOST`` and ``PORT`` of the proxy, in a copy of ``wrapper.settings_dict``
+    that the wrapper uses only while it connects, and the direct connection is closed. Only a wrapper with the alias's
+    ``DATABASES`` entry as its ``settings_dict`` and Django's own ``get_new_connection()`` is routed. A connection with
+    ``OPTIONS["pool"]`` or an ``sslmode`` that requires SSL is left as it is: the proxy reaches the server without SSL.
+    When the reconnect fails, a warning is logged and the wrapper keeps its direct connection."""
     from django.db import connections
 
     if wrapper.vendor != "postgresql" or not in_test_environment() or not routes_alias(wrapper.alias):
@@ -118,13 +119,24 @@ def route_test_connection(wrapper: Any) -> None:
     if raw is None or proxy_at(getattr(getattr(raw, "info", None), "host", None)) is not None:
         return
     proxy = session_proxy(settings.get("HOST") or "", settings.get("PORT") or None)
-    host, port = settings.get("HOST"), settings.get("PORT")
-    settings["HOST"], settings["PORT"] = proxy.host, str(proxy.port)
+    # A copy: the alias's DATABASES entry is shared by the wrappers of every thread.
+    wrapper.settings_dict = {**settings, "HOST": proxy.host, "PORT": str(proxy.port)}
     try:
         wrapper.connect()
+    except Exception:
+        # The direct connection stays the wrapper's; a TestCase's asyncpg slots then raise NOT_ROUTED.
+        logger.warning(
+            "reconnecting %r through %r failed; it stays connected directly", wrapper.alias, proxy, exc_info=True
+        )
+        routed = wrapper.connection
+        if routed is not None and routed is not raw:
+            with contextlib.suppress(Exception):
+                routed.close()
+        wrapper.connection = raw
+        return
     finally:
-        settings["HOST"], settings["PORT"] = host, port
-        raw.close()
+        wrapper.settings_dict = settings
+    raw.close()
 
 
 def _cause(exc: BaseException, kind: type[BaseException]) -> bool:
@@ -149,7 +161,8 @@ class SharedAsyncpgMixin:
       inside it is open rolls back both.
     - An operation outside a transaction runs in a savepoint of its own; one whose cached statement the database
       invalidated (``InvalidCachedStatementError`` after DDL in the session) runs once more, as asyncpg reruns it
-      outside a transaction.
+      outside a transaction, and so does one whose prepared statement another client of the session deallocated
+      (``InvalidSQLStatementNameError`` after ``DEALLOCATE ALL``), with the connection's statement cache emptied.
     - A statement that fails inside a transaction rolls back to the transaction's innermost savepoint at once; until
       the transaction or a savepoint is rolled back, operations, savepoints and their releases raise the error of
       SQLSTATE ``25P02``, and a commit rolls back and raises `TransactionManagementError`, as on a connection of its
@@ -312,7 +325,12 @@ class SharedAsyncpgMixin:
                 except BaseException as exc:
                     self._rollback_only = None
                     await self._undo(name)
-                    if retried or not self._usable or not _cause(exc, asyncpg.InvalidCachedStatementError):
+                    if retried or not self._usable:
+                        raise
+                    if _cause(exc, asyncpg.InvalidSQLStatementNameError):
+                        # Another client of the session deallocated asyncpg's prepared statements.
+                        self.conn._drop_local_statement_cache()
+                    elif not _cause(exc, asyncpg.InvalidCachedStatementError):
                         raise
                     retried = True
                     continue

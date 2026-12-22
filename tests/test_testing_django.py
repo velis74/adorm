@@ -1338,6 +1338,20 @@ class AsyncpgSharedConnectionTests(SharedConnectionTests):
             await router.close()
         assert await committed_names() == []
 
+    async def test_django_code_in_pipeline_mode_leaves_the_session_to_the_slots(self):
+        def insert_many(i):
+            with connections["default"].cursor() as cursor:
+                cursor.executemany(
+                    f"INSERT INTO {dj.Tag._meta.db_table} (name) VALUES (%s)", [(f"many-{i}-{n}",) for n in range(5)]
+                )
+
+        async with executor():
+            for i in REPEAT:
+                await tags().count()
+                await sync_to_async(insert_many)(i)
+                async with asyncio.timeout(10):
+                    assert await tags().filter(name__startswith=f"many-{i}-").count() == 5
+
     async def test_an_operation_whose_cached_statement_ddl_invalidated_runs_again(self):
         def change_column_type():
             with connections["default"].cursor() as cursor:
@@ -1357,6 +1371,24 @@ class AsyncpgSharedConnectionTests(SharedConnectionTests):
             )()
             # Inside a transaction the statement fails, and the transaction with it.
             with pytest.raises(adorm.DatabaseError, match="cached statement plan is invalid"):
+                async with adorm.atomic():
+                    await tag_names()
+            assert await tag_names() == ["seed"]
+
+    async def test_an_operation_whose_prepared_statement_another_client_deallocated_runs_again(self):
+        def deallocate_all():
+            with connections["default"].cursor() as cursor:
+                cursor.execute("DEALLOCATE ALL")
+
+        async with executor(max_connections=1):
+            for _ in REPEAT:
+                assert await tag_names() == ["seed"]
+                await sync_to_async(deallocate_all)()
+                # Outside a transaction the statement is prepared again.
+                assert await tag_names() == ["seed"]
+            await sync_to_async(deallocate_all)()
+            # Inside a transaction the statement fails, and the transaction with it.
+            with pytest.raises(adorm.DatabaseError, match="does not exist"):
                 async with adorm.atomic():
                     await tag_names()
             assert await tag_names() == ["seed"]
@@ -1868,3 +1900,22 @@ def test_djangos_parallel_test_runner_is_unaffected():
     assert "Cloning test database for alias 'default'" in output
     assert "Ran 4 tests" in output
     assert "OK" in output
+
+
+def test_a_connection_the_proxy_cannot_take_stays_connected_directly(monkeypatch, caplog, django_db_blocker):
+    import adorm.testing.asyncpg as test_mode
+
+    unreachable = SimpleNamespace(host="/nonexistent/adorm-pgproxy", port=5432)
+    monkeypatch.setattr(test_mode, "session_proxy", lambda *_args: unreachable)
+    wrapper = connections.create_connection("default")
+    with django_db_blocker.unblock():
+        try:
+            wrapper.ensure_connection()
+            assert wrapper.settings_dict["HOST"] != unreachable.host
+            with wrapper.cursor() as cursor:
+                cursor.execute("SELECT 1")
+                assert cursor.fetchone() == (1,)
+            assert proxy_at(wrapper.connection.info.host) is None
+        finally:
+            wrapper.close()
+    assert "stays connected directly" in caplog.text

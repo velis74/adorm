@@ -6,9 +6,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import pathlib
+import shutil
 import struct
+import tempfile
 import time
 
+from types import SimpleNamespace
 from urllib.parse import unquote, urlsplit
 
 import pytest
@@ -242,3 +246,210 @@ async def test_the_owner_authenticates_with_the_server(proxy):
             break
         await asyncio.sleep(0.01)
     assert not proxy.has_session(owner.get_server_pid())
+
+
+async def connect_psycopg(proxy):
+    """A psycopg 3 client that owns a session on the proxy."""
+    psycopg = pytest.importorskip("psycopg")
+    return await psycopg.AsyncConnection.connect(
+        host=proxy.host,
+        port=proxy.port,
+        user=credentials(proxy)["user"],
+        dbname=credentials(proxy)["database"],
+        password=unquote(proxy.url.password or ""),
+        autocommit=True,
+    )
+
+
+async def test_psycopgs_pipeline_ends_its_turn(proxy):
+    owner = await connect_psycopg(proxy)
+    attached = await attach(proxy, SimpleNamespace(get_server_pid=lambda: owner.info.backend_pid))
+    try:
+        await owner.execute("CREATE TEMP TABLE piped (n int)")
+        for i in range(3):
+            # executemany() runs in pipeline mode: Sync, then Flush.
+            async with owner.cursor() as cursor:
+                await cursor.executemany("INSERT INTO piped VALUES (%s)", [(n,) for n in range(10)])
+            async with owner.pipeline():
+                await owner.execute("INSERT INTO piped VALUES (%s)", (100,))
+                await owner.execute("INSERT INTO piped VALUES (%s)", (101,))
+            async with asyncio.timeout(5):
+                assert await attached.fetchval("SELECT count(*) FROM piped") == 12 * (i + 1)
+        # The pipeline runs while the attached client takes turns with it.
+        async with asyncio.timeout(5):
+
+            async def pipeline():
+                async with owner.cursor() as cursor:
+                    await cursor.executemany("INSERT INTO piped VALUES (%s)", [(n,) for n in range(50)])
+
+            async def reads():
+                return [await attached.fetchval("SELECT 1") for _ in range(20)]
+
+            _, counts = await asyncio.gather(pipeline(), reads())
+            assert counts == [1] * 20
+            assert await attached.fetchval("SELECT count(*) FROM piped") == 86
+    finally:
+        await attached.close()
+        await owner.close()
+
+
+@contextlib.asynccontextmanager
+async def raw_attached(proxy, owner):
+    """A protocol-level client attached to ``owner``'s session: yields its writer once the session is ready."""
+    reader, writer = await asyncio.open_unix_connection(os.path.join(proxy.host, f".s.PGSQL.{proxy.port}"))
+    parameters = {**credentials(proxy), ATTACH_PARAMETER: str(owner.get_server_pid())}
+    body = struct.pack("!I", 196608) + b"".join(f"{k}\0{v}\0".encode() for k, v in parameters.items()) + b"\0"
+    writer.write(struct.pack("!I", len(body) + 4) + body)
+    while True:
+        kind = await reader.readexactly(1)
+        length = struct.unpack("!I", await reader.readexactly(4))[0]
+        await reader.readexactly(length - 4)
+        if kind == b"Z":
+            break
+    try:
+        yield writer
+    finally:
+        writer.close()
+
+
+def message(kind, body=b""):
+    return kind + struct.pack("!I", len(body) + 4) + body
+
+
+def execute_without_sync(sql):
+    """``Parse``, ``Bind`` and ``Execute`` of ``sql`` in the unnamed statement and portal, then ``Flush``."""
+    return (
+        message(b"P", b"\0" + sql.encode() + b"\0" + struct.pack("!H", 0))
+        + message(b"B", b"\0\0" + struct.pack("!HHH", 0, 0, 0))
+        + message(b"E", b"\0" + struct.pack("!I", 0))
+        + message(b"H")
+    )
+
+
+async def test_a_statement_of_a_batch_a_client_leaves_without_a_sync_is_cancelled(proxy):
+    async with session(proxy, attached=0) as (owner,):
+        async with raw_attached(proxy, owner) as writer:
+            writer.write(execute_without_sync("SELECT pg_sleep(10)"))
+            await writer.drain()
+            await asyncio.sleep(0.2)
+        started = time.monotonic()
+        async with asyncio.timeout(8):
+            assert await owner.fetchval("SELECT 1") == 1
+        assert time.monotonic() - started < 3
+
+
+async def test_a_turn_held_by_an_abandoned_batch_ends_the_waiting_clients_connection(proxy, caplog):
+    impatient = SessionProxy(proxy.server_host, proxy.server_port, batch_timeout=0.5).start()
+    impatient.url = proxy.url
+    try:
+        async with session(impatient, attached=0) as (owner,), raw_attached(impatient, owner) as writer:
+            # As asyncpg after an argument it cannot encode: the statement is prepared, no Sync follows.
+            writer.write(execute_without_sync("SELECT 1"))
+            await writer.drain()
+            started = time.monotonic()
+            with pytest.raises(asyncpg.PostgresError, match="an attached client of backend .* has held the session"):
+                async with asyncio.timeout(10):
+                    await owner.fetchval("SELECT 2")
+            assert 0.5 <= time.monotonic() - started < 5
+            assert "has held the session's turn for 0.5 s" in caplog.text
+    finally:
+        impatient.close()
+
+
+async def test_a_batch_that_keeps_exchanging_messages_holds_its_turn(proxy):
+    impatient = SessionProxy(proxy.server_host, proxy.server_port, batch_timeout=0.5).start()
+    impatient.url = proxy.url
+    try:
+        async with session(impatient) as (owner, first, _second):
+            # An asyncpg prepare (Parse, Describe, Flush) answered at once, then its Bind, Execute and Sync.
+            for _ in range(20):
+                assert await first.fetchval("SELECT $1::int", 7) == 7
+            # A statement that runs longer than the limit while a Sync is owed.
+            slow = asyncio.create_task(first.fetchval("SELECT 3 FROM pg_sleep(1)"))
+            await asyncio.sleep(0.1)
+            assert await owner.fetchval("SELECT 4") == 4
+            assert await slow == 3
+    finally:
+        impatient.close()
+
+
+@pytest.fixture
+def short_tempdir(monkeypatch):
+    """A temporary directory short enough for a Unix socket path, made the default of `tempfile`."""
+    directory = tempfile.mkdtemp(prefix="ap-", dir="/tmp")  # noqa: S108 - the socket path limit is 107 bytes
+    monkeypatch.setattr(tempfile, "tempdir", directory)
+    yield pathlib.Path(directory)
+    shutil.rmtree(directory, ignore_errors=True)
+
+
+def test_starting_removes_the_directories_of_proxies_whose_process_ended(short_tempdir, test_database_url):
+    tmp_path = short_tempdir
+    dead = tmp_path / "adorm-pgproxy-pid999999999-abc"
+    alive = tmp_path / f"adorm-pgproxy-pid{os.getppid()}-abc"
+    without_pid = tmp_path / "adorm-pgproxy-x1y2z3"
+    for directory in (dead, alive, without_pid):
+        directory.mkdir()
+    os.utime(without_pid, (0, 0))  # no process id, no socket, older than a start
+    url = urlsplit(test_database_url)
+    started = SessionProxy(url.hostname or "", url.port).start()
+    try:
+        assert not dead.exists()
+        assert not without_pid.exists()
+        assert alive.exists()
+        assert os.path.basename(started.host).startswith(f"adorm-pgproxy-pid{os.getpid()}-")
+        # A running proxy's directory, with or without a process id in its name, is kept.
+        SessionProxy(url.hostname or "", url.port).start().close()
+        assert os.path.isdir(started.host)
+    finally:
+        started.close()
+
+
+@pytest.fixture
+def impatient(proxy):
+    """A proxy to the same server whose ``batch_timeout`` is 0.5 s."""
+    started = SessionProxy(proxy.server_host, proxy.server_port, batch_timeout=0.5).start()
+    started.url = proxy.url
+    yield started
+    started.close()
+
+
+async def test_a_statement_of_a_batch_without_a_sync_runs_past_the_batch_timeout(impatient):
+    owner = await connect_psycopg(impatient)
+    attached = await attach(impatient, SimpleNamespace(get_server_pid=lambda: owner.info.backend_pid))
+    try:
+
+        async def pipeline():
+            # fetchone() in pipeline mode sends Execute and Flush; the Sync follows when the block ends.
+            async with owner.pipeline():
+                cursor = await owner.execute("SELECT 7 FROM pg_sleep(1.5)")
+                return await cursor.fetchone()
+
+        async def wait_then_read():
+            await asyncio.sleep(0.3)
+            return await attached.fetchval("SELECT 5")
+
+        async with asyncio.timeout(10):
+            assert await asyncio.gather(pipeline(), wait_then_read()) == [(7,), 5]
+    finally:
+        await attached.close()
+        await owner.close()
+
+
+async def test_an_abandoned_parse_ends_the_waiting_clients_connection(impatient):
+    async with session(impatient, attached=0) as (owner,), raw_attached(impatient, owner) as writer:
+        writer.write(message(b"P", b"\0SELECT 1\0" + struct.pack("!H", 0)))
+        await writer.drain()
+        with pytest.raises(asyncpg.PostgresError, match="has held the session's turn"):
+            async with asyncio.timeout(10):
+                await owner.fetchval("SELECT 2")
+
+
+async def test_a_client_that_began_waiting_while_a_reply_was_owed_gets_the_batch_timeout(impatient):
+    async with session(impatient, attached=0) as (owner,), raw_attached(impatient, owner) as writer:
+        # A query, then a Parse without a Sync: the turn stays with the batch after the query's ReadyForQuery.
+        writer.write(message(b"Q", b"SELECT pg_sleep(0.3)\0") + message(b"P", b"\0SELECT 1\0" + struct.pack("!H", 0)))
+        await writer.drain()
+        await asyncio.sleep(0.05)
+        with pytest.raises(asyncpg.PostgresError, match="has held the session's turn"):
+            async with asyncio.timeout(10):
+                await owner.fetchval("SELECT 2")
