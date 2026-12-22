@@ -242,10 +242,16 @@ What differs from a connection of its own:
 | `atomic()` | a savepoint of the test's transaction (`adorm_tx_<n>`); nested blocks are savepoints inside it |
 | an operation outside a transaction | runs in a savepoint of its own (`adorm_op_<n>`), so a failure leaves the test's transaction usable |
 | a cached statement the database invalidated (`InvalidCachedStatementError` after DDL in the test, such as `ALTER TABLE`) | outside a transaction the operation runs once more with a new statement, as asyncpg does on its own; inside a transaction it fails and the transaction rolls back, as in production |
+| a prepared statement another client of the session deallocated (`InvalidSQLStatementNameError` after `DEALLOCATE ALL`) | outside a transaction the operation runs once more with the connection's statement cache emptied; inside a transaction it fails and the transaction rolls back |
 | connection options | `SET LOCAL` before each operation, as for the Django driver |
 | a statement that fails inside a transaction | rolls back to the transaction's innermost savepoint at once; further operations of the transaction raise until it, or that savepoint, is rolled back |
 | a cancelled statement | is cancelled in the database; its operation's savepoint, or its transaction, rolls back and the slot leaves the pool, as in production |
 | `adorm.listen()`, SQL a profile hook runs | raise `NotSupportedError`, as for the Django driver |
+
+The slots and Django's connection share one session, so session state one of them changes applies to all of them: a
+`SET` without `LOCAL` or a `RESET` (until the test's transaction rolls back), `DEALLOCATE ALL` (every client's prepared
+statements), temporary tables and session advisory locks. A setting for one slot is a connection option, applied with
+`SET LOCAL` to its operations only.
 
 ## Concurrent transactions on a cloned database
 

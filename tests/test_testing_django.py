@@ -1375,6 +1375,24 @@ class AsyncpgSharedConnectionTests(SharedConnectionTests):
                     await tag_names()
             assert await tag_names() == ["seed"]
 
+    async def test_an_operation_whose_prepared_statement_another_client_deallocated_runs_again(self):
+        def deallocate_all():
+            with connections["default"].cursor() as cursor:
+                cursor.execute("DEALLOCATE ALL")
+
+        async with executor(max_connections=1):
+            for _ in REPEAT:
+                assert await tag_names() == ["seed"]
+                await sync_to_async(deallocate_all)()
+                # Outside a transaction the statement is prepared again.
+                assert await tag_names() == ["seed"]
+            await sync_to_async(deallocate_all)()
+            # Inside a transaction the statement fails, and the transaction with it.
+            with pytest.raises(adorm.DatabaseError, match="does not exist"):
+                async with adorm.atomic():
+                    await tag_names()
+            assert await tag_names() == ["seed"]
+
     async def test_cancelling_a_statement_of_a_transaction_rolls_the_transaction_back(self):
         async with executor() as pool, outside() as holder, outside() as monitor:
             for i in REPEAT:

@@ -161,7 +161,8 @@ class SharedAsyncpgMixin:
       inside it is open rolls back both.
     - An operation outside a transaction runs in a savepoint of its own; one whose cached statement the database
       invalidated (``InvalidCachedStatementError`` after DDL in the session) runs once more, as asyncpg reruns it
-      outside a transaction.
+      outside a transaction, and so does one whose prepared statement another client of the session deallocated
+      (``InvalidSQLStatementNameError`` after ``DEALLOCATE ALL``), with the connection's statement cache emptied.
     - A statement that fails inside a transaction rolls back to the transaction's innermost savepoint at once; until
       the transaction or a savepoint is rolled back, operations, savepoints and their releases raise the error of
       SQLSTATE ``25P02``, and a commit rolls back and raises `TransactionManagementError`, as on a connection of its
@@ -324,7 +325,12 @@ class SharedAsyncpgMixin:
                 except BaseException as exc:
                     self._rollback_only = None
                     await self._undo(name)
-                    if retried or not self._usable or not _cause(exc, asyncpg.InvalidCachedStatementError):
+                    if retried or not self._usable:
+                        raise
+                    if _cause(exc, asyncpg.InvalidSQLStatementNameError):
+                        # Another client of the session deallocated asyncpg's prepared statements.
+                        self.conn._drop_local_statement_cache()
+                    elif not _cause(exc, asyncpg.InvalidCachedStatementError):
                         raise
                     retried = True
                     continue
