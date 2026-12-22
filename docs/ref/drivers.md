@@ -186,7 +186,8 @@ class TenantDriver(DjangoDriver):
 Returns the [`TransactionTurns`](/ref/pool#adorm-executor-turns-transactionturns-name-advice) of the database session
 that the connections for `profile` share, when they share one; `None` (the default) when each connection is a session of
 its own. The [router](/ref/pool#adorm-executor-router-pools-profiles-none) takes a turn on it before it acquires a slot
-for a transaction or an operation outside a transaction. [`DjangoDriver`](#adorm-drivers-django-djangodriver) returns
+for a transaction or an operation outside a transaction. [`DjangoDriver`](#adorm-drivers-django-djangodriver) and
+[`AsyncpgDriver`](#adorm-drivers-asyncpg-asyncpgdriver) return
 [`shared_transaction_turns(profile.alias)`](/ref/testing#adorm-testing-django-shared-transaction-turns-alias): the
 turns of the test's connection inside Django's `TestCase`.
 
@@ -1829,10 +1830,21 @@ Opens an [`AsyncpgConnection`](#adorm-drivers-asyncpg-asyncpgconnection) for `pr
 A failure closes the connection and raises an adorm exception (`OperationalError` with SQLSTATE `3D000` for an
 unknown database, `53300` for too many connections, which [`is_refusal()`](#is-refusal-exc) recognises).
 
-Inside a Django `TestCase` ([`find_test_database()`](/ref/testing#adorm-testing-django-find-test-database-alias)) it raises
-`NotSupportedError` before anything connects; an asyncpg connection can neither see nor roll back the test's
-transaction. In another Django test the connection's `is_usable()` becomes false once a `TestCase` transaction is open
-on the test's connection.
+Inside a Django `TestCase` ([`find_test_database()`](/ref/testing#adorm-testing-django-find-test-database-alias)) it
+returns [`shared_asyncpg_connection()`](/ref/testing#adorm-testing-asyncpg-shared-asyncpg-connection-driver-profile-emit-test):
+a connection of `shared_asyncpg_class(connection_class)` attached through the test proxy to the session of the test's
+connection. In another Django test the connection's `is_usable()` becomes false once a `TestCase` transaction is open
+on the test's connection. `connection_class` (`AsyncpgConnection`) is the class of the connections it opens; a
+subclass of the driver may set its own.
+
+| Method | Inside Django's `TestCase` |
+|---|---|
+| `async check_listen(profile)` | raises `NotSupportedError` with [`NO_NOTIFICATIONS`](/ref/testing#adorm-testing-django-no-notifications) |
+| `async transaction_turns(profile)` | the turns of the test's session ([`shared_transaction_turns()`](/ref/testing#adorm-testing-django-shared-transaction-turns-alias)), else `None` |
+
+While `adorm.drivers.asyncpg.driver` is imported, a receiver of Django's `connection_created` signal reconnects
+Django's connections of the aliases its profiles use through the test proxy in Django's test environment
+([`route_test_connection()`](/ref/testing#adorm-testing-asyncpg-route-test-connection-wrapper)).
 
 `schema_hash(label)` is [`model_schema_hash(label)`](#adorm-drivers-django-model-schema-hash-label), the hash of the
 installed Django model.

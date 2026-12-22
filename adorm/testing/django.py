@@ -3,7 +3,8 @@
 While Django's test environment is set up (``django.test.utils.setup_test_environment()``, which Django's test runner
 and pytest-django call), the Django driver looks for the test's connection when it opens a slot's connection. Inside
 a ``TestCase`` the slots share that connection; inside a ``TransactionTestCase`` (or outside any test) they open
-connections of their own to the process's test database.
+connections of their own to the process's test database. `SharedTestConnection` is the test's session
+(`adorm.testing.shared.SharedSession`) with its statements run on Django's connection wrapper.
 """
 
 from __future__ import annotations
@@ -23,15 +24,17 @@ from adorm.drivers.django.vendors import PROGRESS_STEPS
 from adorm.drivers.sql import set_options_sql
 from adorm.events import NOTIFY
 from adorm.exceptions import NotSupportedError, OperationalError, TransactionManagementError, TransactionOverlapError
-from adorm.executor.turns import TransactionTurns
+from adorm.testing.shared import QUERY_CANCELED, SharedSession
 
 if TYPE_CHECKING:
     from adorm.drivers.base import Profile
     from adorm.drivers.django.driver import DjangoDriver
     from adorm.events import Emit
+    from adorm.executor.turns import TransactionTurns
 
 __all__ = [
     "NO_NOTIFICATIONS",
+    "OPTIONS_SAVEPOINT",
     "QUERY_CANCELED",
     "TESTCASE_TRANSACTION_ENDED",
     "SharedConnectionMixin",
@@ -53,9 +56,6 @@ TESTCASE_TRANSACTION_ENDED = (
 )
 """The message of the `OperationalError` an operation raises when the database ended the test's transaction."""
 
-QUERY_CANCELED = "57014"
-"""The SQLSTATE of a call cancelled while it waited for the shared test connection, as of a cancelled statement."""
-
 NO_NOTIFICATIONS = (
     "the shared connection of Django's TestCase receives no notifications: PostgreSQL delivers them when a "
     "transaction commits, and the test's transaction never does; use TransactionTestCase"
@@ -65,7 +65,7 @@ NO_NOTIFICATIONS = (
 _STATEMENT_CALLS = frozenset({"execute_sync"})
 """The calls that run with the connection options in effect."""
 
-_OPTIONS_SAVEPOINT = "adorm_options"
+OPTIONS_SAVEPOINT = "adorm_options"
 """The savepoint the ``SET LOCAL`` of the connection options runs in on the shared connection."""
 
 _UNHELD_CALLS = frozenset({"connect_sync"})
@@ -160,73 +160,31 @@ async def find_test_database(alias: str) -> TestDatabase | None:
 _found: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, TestDatabase]] = weakref.WeakKeyDictionary()
 
 
-class SharedTestConnection:
-    """The test connection of a ``TestCase`` as the slots share it.
+class SharedTestConnection(SharedSession):
+    """The test connection of a ``TestCase`` as the slots share it: the `SharedSession` on Django's connection wrapper
+    of the test.
 
-    One connection at a time runs a call on it (`hold()`). The transactions of the connections are savepoints in the
-    test's transaction; ``transactions`` lists the connections with an open one, innermost last. The connection
-    options of each call are applied with ``SET LOCAL`` (`apply_options()`), since every statement runs inside the
-    test's transaction. ``defaults`` are the options a connection of the alias starts with
-    (`Driver.connection_defaults()`, recorded by `add_defaults()`).
-
-    ``turns`` are the `TransactionTurns` the router takes before it acquires a slot of an alias of this connection: a
-    transaction, or an operation outside a transaction, of a flow that does not run inside the open transaction waits
-    until that transaction ends.
+    The connection options of each call of a Django driver connection are applied with ``SET LOCAL`` on the wrapper
+    (`apply_options()`), since every statement runs inside the test's transaction.
 
     From the first `attach()` until the test ends (`end()`), statements that other threads run through the wrapper
-    (Django ORM code of the test or of the code under test) hold it too, with ``defaults`` as their connection options,
-    set right before the statement. While a transaction is
-    open that such a statement does not run inside (`overlapped()`), the statement's thread waits for a shared turn
-    first (`TransactionTurns.take_blocking()`); a statement that cannot wait (no event loop has taken a turn, or it
-    runs on that loop's thread) raises `TransactionOverlapError` (`check_isolated()`).
+    (Django ORM code of the test or of the code under test) hold the session too, with ``defaults`` as their
+    connection options, set right before the statement. While a transaction is open that such a statement does not run
+    inside (`overlapped()`), the statement's thread waits for a shared turn first (`TransactionTurns.take_blocking()`);
+    a statement that cannot wait (no event loop has taken a turn, or it runs on that loop's thread) raises
+    `TransactionOverlapError` (`check_isolated()`).
     """
 
     def __init__(self, test: TestDatabase) -> None:
-        self.test = test
-        self.owner: SharedConnectionMixin | _Foreign | None = None
-        self.transactions: list[SharedConnectionMixin] = []
-        self._condition = threading.Condition()
-        self.defaults: dict[str, Any] = {}
-        self._options: dict[str, Any] | None = {}
-        self._touched: set[str] = set()
-        self._holding = threading.local()
+        super().__init__(test)
         self._attached = 0
         self._guard_wrapper = self._guard
         self._watched_raw: Any = None
-        self.turns = TransactionTurns(
-            f"the shared connection of Django's TestCase ({test.alias!r})",
-            advice="a test that needs concurrent transactions uses TransactionTestCase",
-        )
 
     @property
     def wrapper(self) -> Any:
         """Django's connection wrapper of the test."""
         return self.test.wrapper
-
-    def acquire(self, connection: SharedConnectionMixin | _Foreign) -> None:
-        """Wait until no other connection runs a call. Raises `OperationalError` with SQLSTATE `QUERY_CANCELED` when
-        ``connection``'s running call is cancelled meanwhile."""
-        with self._condition:
-            while True:
-                cancelled = connection._cancel_waiting
-                if cancelled is not None and cancelled is connection._current:
-                    connection._cancel_waiting = None
-                    raise OperationalError(
-                        "canceling statement due to user request while waiting for the shared test connection",
-                        sqlstate=QUERY_CANCELED,
-                    )
-                if self.owner is None:
-                    self.owner = connection
-                    if isinstance(connection, SharedConnectionMixin):
-                        connection._holds += 1
-                    return
-                self._condition.wait()
-
-    def release(self, connection: SharedConnectionMixin | _Foreign) -> None:
-        with self._condition:
-            if self.owner is connection:
-                self.owner = None
-                self._condition.notify_all()
 
     def watch_backend(self) -> None:
         """Have the test's DB-API connection report its notices to the connection that holds it (psycopg 3), or stop a
@@ -253,50 +211,38 @@ class SharedTestConnection:
         if isinstance(owner, SharedConnectionMixin):
             owner.emit(notice_event(diagnostic))  # type: ignore[attr-defined]
 
-    def hold(self, connection: SharedConnectionMixin | _Foreign) -> _Hold:
-        """``with shared.hold(connection):`` runs the block as ``connection``'s call (`acquire()`, `release()`)."""
-        return _Hold(self, connection)
-
-    def cancel(self, connection: SharedConnectionMixin, cancel: Callable[[], None]) -> None:
-        """Cancel ``connection``'s running call: ``cancel()`` while it runs on the connection, else end its wait."""
-        with self._condition:
-            if self.owner is connection:
-                cancel()  # the owner cannot change meanwhile, so it cannot reach another connection's statement
-            else:
-                connection._cancel_waiting = connection._current
-                self._condition.notify_all()
-
     def apply_options(self, desired: Mapping[str, Any]) -> None:
-        """Set the connection options ``desired`` (values other than ``None``) with ``SET LOCAL``, resetting the
-        others set before; only the differences from what is known to be set are sent."""
-        current = self._options
-        names = desired.keys() | (self._touched if current is None else current.keys())
-        changes = {
-            name: desired.get(name)
-            for name in sorted(names)
-            if current is None or current.get(name) != desired.get(name)
-        }
+        """Set the connection options ``desired`` (values other than ``None``) with ``SET LOCAL`` on the wrapper,
+        resetting the others set before; only the differences from what is known to be set are sent."""
+        changes = self.option_changes(desired)
         if changes:
-            self._options = None
             self.run_in_savepoint(set_options_sql(changes, local=True))
-            self._touched |= changes.keys()
-        self._options = dict(desired)
+            self.options_applied(desired, changes)
+
+    def run_recoveries(self) -> None:
+        """Run the recoveries other connections left (`SharedSession.take_recoveries()`) on the wrapper."""
+        statements = self.take_recoveries()
+        if not statements:
+            return
+        with self._options_cursor() as cursor:
+            for sql in statements:
+                cursor.execute(sql)
 
     def run_in_savepoint(self, sql: str, *, keep: bool = True) -> None:
         """Run ``sql`` in a savepoint of its own on the wrapper: a statement the database refuses rolls back only that
         savepoint, and the test's transaction stays usable. Without ``keep`` the savepoint is rolled back after a
         statement that succeeds as well."""
         with self._options_cursor() as cursor:
-            cursor.execute(f"SAVEPOINT {_OPTIONS_SAVEPOINT}")
+            cursor.execute(f"SAVEPOINT {OPTIONS_SAVEPOINT}")
             try:
                 cursor.execute(sql)
             except BaseException:
-                cursor.execute(f"ROLLBACK TO SAVEPOINT {_OPTIONS_SAVEPOINT}")
-                cursor.execute(f"RELEASE SAVEPOINT {_OPTIONS_SAVEPOINT}")
+                cursor.execute(f"ROLLBACK TO SAVEPOINT {OPTIONS_SAVEPOINT}")
+                cursor.execute(f"RELEASE SAVEPOINT {OPTIONS_SAVEPOINT}")
                 raise
             if not keep:
-                cursor.execute(f"ROLLBACK TO SAVEPOINT {_OPTIONS_SAVEPOINT}")
-            cursor.execute(f"RELEASE SAVEPOINT {_OPTIONS_SAVEPOINT}")
+                cursor.execute(f"ROLLBACK TO SAVEPOINT {OPTIONS_SAVEPOINT}")
+            cursor.execute(f"RELEASE SAVEPOINT {OPTIONS_SAVEPOINT}")
 
     def _options_cursor(self) -> Any:
         """A cursor of the wrapper that Django does not log: the statements of the options stay out of the test's
@@ -305,14 +251,6 @@ class SharedTestConnection:
 
         self.wrapper.ensure_connection()
         return CursorWrapper(self.wrapper.create_cursor(), self.wrapper)
-
-    def add_defaults(self, defaults: Mapping[str, Any]) -> None:
-        """Record the options a connection of the alias starts with; until a ``SET LOCAL`` is sent they are the
-        options known to be set."""
-        with self._condition:
-            self.defaults.update(defaults)
-            if self.owner is None and not self._touched and self._options is not None:
-                self._options = dict(self.defaults)
 
     def attach(self) -> None:
         """Count a connection that uses the shared connection; the first installs the guard of other threads'
@@ -359,6 +297,7 @@ class SharedTestConnection:
                 with self.hold(_Foreign()):
                     if waited or not self.overlapped():
                         self.check_isolated("statement of Django code")
+                        self.run_recoveries()
                         # In a failed transaction only a rollback runs, and it needs no options.
                         failed = _transaction_failed(self.wrapper)
                         if not failed:
@@ -377,34 +316,6 @@ class SharedTestConnection:
             if turn is not None:
                 turn.release()
 
-    def overlapped(self) -> bool:
-        """Whether a transaction is open that the caller's context is not inside."""
-        enclosing = _enclosing_connections()
-        return any(other not in enclosing for other in self.transactions)
-
-    def check_isolated(self, what: str) -> None:
-        """Raise `TransactionOverlapError` while a transaction is open that the caller's context is not inside."""
-        if self.overlapped():
-            raise TransactionOverlapError(
-                f"another transaction is open on the shared connection of Django's TestCase and this {what} does not "
-                "run inside it; what overlaps a transaction without nesting in it is not isolated there: use "
-                "TransactionTestCase"
-            )
-
-    def forget_options(self) -> None:
-        """Treat the options as unknown, after a rollback to a savepoint may have undone a ``SET LOCAL``."""
-        self._options = None
-
-    def unwind(self, connection: SharedConnectionMixin, error: TransactionOverlapError | None) -> None:
-        """Roll back ``connection``'s transaction and those opened after it; the later ones get ``error``."""
-        index = self.transactions.index(connection)
-        try:
-            for other in reversed(self.transactions[index:]):
-                other._abandon(None if other is connection else error)
-        finally:
-            del self.transactions[index:]
-            self.forget_options()
-
 
 class _Foreign:
     """The holder of a statement that another thread runs through the wrapper."""
@@ -414,25 +325,6 @@ class _Foreign:
     def __init__(self) -> None:
         self._cancel_waiting = None
         self._current = None
-
-
-class _Hold:
-    __slots__ = ("connection", "previous", "shared")
-
-    def __init__(self, shared: SharedTestConnection, connection: SharedConnectionMixin | _Foreign) -> None:
-        self.shared = shared
-        self.connection = connection
-        self.previous = False
-
-    def __enter__(self) -> None:
-        self.shared.acquire(self.connection)
-        holding = self.shared._holding
-        self.previous = getattr(holding, "active", False)
-        holding.active = True
-
-    def __exit__(self, *exc_info: object) -> None:
-        self.shared._holding.active = self.previous
-        self.shared.release(self.connection)
 
 
 _shared: weakref.WeakKeyDictionary[Any, SharedTestConnection] = weakref.WeakKeyDictionary()
@@ -461,19 +353,6 @@ async def shared_transaction_turns(alias: str) -> TransactionTurns | None:
 
 def _same(first: tuple[Any, ...], second: tuple[Any, ...]) -> bool:
     return len(first) == len(second) and all(a is b for a, b in zip(first, second, strict=True))
-
-
-def _enclosing_connections() -> set[Any]:
-    """The connections of the transactions active in the current context (of every session) whose leases are not
-    released."""
-    from adorm.executor.transactions import _active, Atomic
-
-    found = set()
-    for transaction in _active.get().values():
-        lease = transaction.lease if isinstance(transaction, Atomic) else None
-        if lease is not None and not lease.released:
-            found.add(lease.slot.connection)
-    return found
 
 
 class SharedConnectionMixin:
@@ -552,6 +431,7 @@ class SharedConnectionMixin:
             return super()._run_prepared(fn, args)  # type: ignore[misc]
         with shared.hold(self):
             try:
+                shared.run_recoveries()
                 if getattr(fn, "__name__", None) in _STATEMENT_CALLS and getattr(self, "db", None) is not None:
                     shared.apply_options(self._options_in_effect())
                 return super()._run_prepared(fn, args)  # type: ignore[misc]

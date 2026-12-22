@@ -250,7 +250,7 @@ class Writer:
         rollback-only, as Django's ``needs_rollback``.
         """
         connection = self.connection
-        if connection.conn.is_in_transaction():
+        if connection.in_transaction_block():
             if not savepoint:
                 statements = connection._statements
                 try:

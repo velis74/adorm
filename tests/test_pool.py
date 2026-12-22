@@ -1,6 +1,7 @@
 """The pool of slots and the router: acquisition, queueing, timeouts, deadlocks and the request/event queues."""
 
 import asyncio
+import threading
 
 import pytest
 
@@ -1074,3 +1075,23 @@ async def test_a_lease_another_task_releases_is_no_immediate_deadlock():
     assert again.slot is lease.slot
     await again.release()
     await task
+
+
+def test_an_event_loop_that_ends_with_an_operation_in_flight_closes():
+    """``asyncio.run()`` cancels the remaining tasks, the slot's among them; the operation's lease is released."""
+
+    async def leave_running():
+        router, _pool, _ = make()
+        op = Op(gate=asyncio.Event())
+        asyncio.create_task(router.run(session(), op))
+        await op.started.wait()
+        await router.close()  # a held slot closes when its lease is released
+
+    ended = threading.Event()
+
+    def run():
+        asyncio.run(leave_running())
+        ended.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    assert ended.wait(GUARD)

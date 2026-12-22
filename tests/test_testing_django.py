@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import threading
+import unittest
 
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -43,11 +44,12 @@ from adorm import (
     TransactionManagementError,
     TransactionOverlapError,
 )
-from adorm.drivers.asyncpg import AsyncpgDriver
+from adorm.drivers.asyncpg import AsyncpgConnection, AsyncpgDriver
 from adorm.drivers.django import backend_pid, DjangoConnection, DjangoDriver
 from adorm.events import BackendEvent, NOTICE
 from adorm.executor import CloseReason, Pool, Router, set_runner
 from adorm.testing import running_operations, wait_for_lock, wait_for_operation
+from adorm.testing.asyncpg import SharedAsyncpgMixin
 from adorm.testing.django import (
     find_test_database,
     in_test_environment,
@@ -60,6 +62,7 @@ from adorm.testing.django import (
     SharedTestConnection,
     TestDatabase,
 )
+from adorm.testing.pgproxy import proxy_at
 from tests.djangoproject.library import models as dj
 from tests.djangoproject.settings import PARALLEL_DATABASE
 from tests.generated.library import Reader, Tag
@@ -67,11 +70,19 @@ from tests.generated.library import Reader, Tag
 REPEAT = range(3)
 ROOT = Path(__file__).parent.parent
 
+DRIVER = contextvars.ContextVar("DRIVER", default=DjangoDriver)
+"""The driver class of `executor()`'s pools by default: `AsyncpgSharedConnectionTests` runs the tests of the
+``TestCase`` mode on the asyncpg driver."""
+
+
+def on_asyncpg():
+    return DRIVER.get() is AsyncpgDriver
+
 
 @asynccontextmanager
 async def executor(driver=None, **kwargs):
     """A router with one pool for the profile ``default`` as the runner of operations; yields the pool."""
-    driver = driver or DjangoDriver()
+    driver = driver or DRIVER.get()()
     hooks = {key: kwargs.pop(key) for key in ("on_acquire", "on_release") if key in kwargs}
     kwargs.setdefault("max_connections", 4)
     kwargs.setdefault("acquire_timeout", 5)
@@ -153,6 +164,11 @@ def wrapper_of_test():
 
 
 class SharedConnectionTests(TestCase):
+    @staticmethod
+    def busy(connection):
+        """Whether ``connection`` runs a call: it holds the shared connection or waits for it."""
+        return connection._current is not None
+
     @classmethod
     def setUpTestData(cls):
         dj.Tag.objects.create(name="seed")
@@ -608,7 +624,7 @@ class SharedConnectionTests(TestCase):
                 shared.acquire(holder)
                 try:
                     task = asyncio.create_task(tags().create(name=f"never-{i}"))
-                    await until(lambda: connection._current is not None)
+                    await until(lambda: self.busy(connection))
                     task.cancel()
                     async with asyncio.timeout(5):
                         with pytest.raises(asyncio.CancelledError):
@@ -629,7 +645,7 @@ class SharedConnectionTests(TestCase):
                     await waiting_for_lock(monitor)
                     # Every other flow waits behind the running statement.
                     other = asyncio.create_task(tags().filter(name="seed").count())
-                    await until(lambda: len(pool._slots) == 2 and all(s.connection._current for s in pool._slots))
+                    await until(lambda: len(pool._slots) == 2 and all(self.busy(s.connection) for s in pool._slots))
                     assert not other.done()
                     blocked.cancel()
                     with pytest.raises(asyncio.CancelledError):
@@ -703,7 +719,7 @@ class SharedConnectionTests(TestCase):
         def count(label, session_name=None):
             return tags(create_session("default", session_name or label)).filter(name=f"opt-{label}").count()
 
-        async with executor(driver=ShowingDriver()):
+        async with executor(driver=showing_driver()):
             with adorm.connection_options(statement_timeout=5):
                 await count("five")
             await count("plain")
@@ -747,7 +763,7 @@ class SharedConnectionTests(TestCase):
             finally:
                 user.reset(token)
 
-        async with executor(driver=ShowingDriver(setting=APP_USER), on_acquire=on_acquire) as pool:
+        async with executor(driver=showing_driver(setting=APP_USER), on_acquire=on_acquire) as pool:
             for _ in REPEAT:
                 await asyncio.gather(*(count("users", name) for name in ("alice", "bob", None) * 3))
                 assert await sync_to_async(seen_on_test_connection)() in (None, "")
@@ -783,7 +799,7 @@ class SharedConnectionTests(TestCase):
                 await count("alice", name)
 
         await sync_to_async(start_with_base)()
-        async with executor(driver=DefaultsDriver(setting=APP_USER)):
+        async with executor(driver=defaults_driver(setting=APP_USER)):
             for i in REPEAT:
                 await alice(f"alice-{i}")
                 await count("plain", f"alice-{i}")
@@ -823,7 +839,7 @@ class SharedConnectionTests(TestCase):
             return {APP_USER: "alice"}
 
         for _ in REPEAT:
-            async with executor(driver=ShowingDriver(setting=APP_USER), on_acquire=on_acquire):
+            async with executor(driver=showing_driver(setting=APP_USER), on_acquire=on_acquire):
                 ShowingConnection.seen = {}
                 await tags().filter(name="opt-hook").count()
                 assert ShowingConnection.seen["hook"] == ["alice"]
@@ -837,7 +853,7 @@ class SharedConnectionTests(TestCase):
             return {APP_USER: "alice"}
 
         for _ in REPEAT:
-            async with executor(driver=ShowingDriver(setting=APP_USER), on_acquire=on_acquire):
+            async with executor(driver=showing_driver(setting=APP_USER), on_acquire=on_acquire):
                 with pytest.raises(adorm.DatabaseError):
                     await tags().filter(name__regex="(").count()
                 assert await sync_to_async(seen_on_test_connection)() in (None, "")
@@ -857,7 +873,7 @@ class SharedConnectionTests(TestCase):
             return {APP_USER: "alice"}
 
         for _ in REPEAT:
-            async with executor(driver=ShowingDriver(setting=APP_USER), on_acquire=on_acquire):
+            async with executor(driver=showing_driver(setting=APP_USER), on_acquire=on_acquire):
                 with pytest.raises(adorm.DatabaseError):
                     async with adorm.atomic():
                         await tags().filter(name__regex="(").count()
@@ -884,7 +900,7 @@ class SharedConnectionTests(TestCase):
             return False
 
         for _ in REPEAT:
-            async with executor(driver=ShowingDriver(setting=APP_USER), on_acquire=on_acquire):
+            async with executor(driver=showing_driver(setting=APP_USER), on_acquire=on_acquire):
                 ShowingConnection.seen = {}
                 await tags().filter(name="opt-hook").count()
                 assert await sync_to_async(refused_in_savepoint)()
@@ -905,7 +921,7 @@ class SharedConnectionTests(TestCase):
             return [query["sql"] for query in queries.captured_queries]
 
         for _ in REPEAT:
-            async with executor(driver=ShowingDriver(setting=APP_USER), on_acquire=on_acquire):
+            async with executor(driver=showing_driver(setting=APP_USER), on_acquire=on_acquire):
                 await tags().filter(name="opt-hook").count()
                 assert len(await sync_to_async(captured)()) == 1
                 await tags().filter(name="opt-hook").count()
@@ -1197,19 +1213,191 @@ class SharedConnectionTests(TestCase):
             assert (pool.size, pool.in_use) == (0, 0)
             assert await tags().count() == 1
 
-    async def test_the_native_postgresql_driver_refuses_to_run(self):
-        async with executor(driver=AsyncpgDriver()):
-            with pytest.raises(NotSupportedError, match="TransactionTestCase"):
-                await tags().count()
-
     async def test_a_profile_with_params_cannot_share_the_test_connection(self):
-        driver = DjangoDriver()
+        driver = DRIVER.get()()
         pool = Pool(driver, ConnectionProfile("default", driver, params={"USER": "someone-else"}))
         router = Router([pool])
         previous = set_runner(router)
         try:
             with pytest.raises(NotSupportedError, match="params"):
                 await tags().count()
+        finally:
+            set_runner(previous)
+            await router.close()
+
+
+class AsyncpgSharedConnectionTests(SharedConnectionTests):
+    """The tests of `SharedConnectionTests` on the native PostgreSQL driver, whose connections attach to the test's
+    session through the test proxy; the tests of the Django driver's own mechanisms are replaced or skipped."""
+
+    def setUp(self):
+        super().setUp()
+        self._driver = DRIVER.set(AsyncpgDriver)
+
+    def tearDown(self):
+        DRIVER.reset(self._driver)
+        super().tearDown()
+
+    @staticmethod
+    def busy(connection):
+        return connection.holds_session or connection._shared.waiting(connection)
+
+    async def test_slots_share_the_test_connection(self):
+        wrapper = await sync_to_async(wrapper_of_test)()
+        test_pid = await sync_to_async(lambda: backend_pid(wrapper_of_test()))()
+        assert proxy_at(wrapper.connection.info.host) is not None
+        async with executor() as pool:
+            counts = await asyncio.gather(*(tags().filter(name="seed").count() for _ in range(8)))
+            assert counts == [1] * 8
+            assert len(pool._slots) == 4
+            for slot in pool._slots:
+                assert isinstance(slot.connection, SharedAsyncpgMixin)
+                assert slot.connection.backend_pid == test_pid
+            assert len(wrapper.execute_wrappers) == 1
+        # The guard stays until the test ends: the test's own statements run with the defaults.
+        assert len(wrapper.execute_wrappers) == 1
+
+    async def test_a_transaction_is_a_savepoint_in_the_test_transaction(self):
+        wrapper = await sync_to_async(wrapper_of_test)()
+        base = list(wrapper.savepoint_ids)
+        async with executor():
+            async with adorm.atomic() as tx:
+                await tags().create(name="kept")
+                connection = tx.lease.slot.connection
+                assert connection.in_transaction()
+                assert connection._shared.transactions == [connection]
+            assert not connection.in_transaction()
+            with pytest.raises(KeyError):
+                async with adorm.atomic():
+                    await tags().create(name="dropped")
+                    raise KeyError
+            assert await tag_names() == ["kept", "seed"]
+        assert await sync_to_async(names_on_test_thread)() == ["kept", "seed"]
+        assert await committed_names() == []
+        assert wrapper.savepoint_ids == base
+        assert len(open_testcase_atomics(wrapper)) == 2
+
+    async def test_sql_a_hook_runs_on_the_shared_connection_is_refused(self):
+        async def hook(conn, _profile, _session):
+            await conn.fetchval("SELECT 1")
+
+        async with executor(on_acquire=hook) as pool:
+            for _ in REPEAT:
+                with pytest.raises(NotSupportedError, match="ran SQL on the shared session"):
+                    await tags().count()
+                assert not pool._slots
+        async with executor(on_release=hook) as pool:
+            for _ in REPEAT:
+                async with adorm.atomic() as tx:
+                    await tags().count()
+                    slot = tx.lease.slot
+                await asyncio.wait_for(slot.wait_closed(), 10)
+                assert slot.close_reason is CloseReason.HOOK_FAILED
+            assert pool.size == 0
+        assert await sync_to_async(names_on_test_thread)() == ["seed"]
+
+    @unittest.skip("the asyncpg driver counts a hook's statements on its own connection, which Django code never uses")
+    async def test_django_code_racing_a_hook_is_not_the_hooks_sql(self):
+        pass
+
+    @unittest.skip("the asyncpg driver sends no Django signals, so no receiver registers Django on_commit() callbacks")
+    def test_capture_on_commit_callbacks_sees_djangos_callbacks_unchanged(self):
+        pass
+
+    @unittest.skip("the direct mode is the Django driver's")
+    async def test_a_direct_driver_shares_the_test_connection(self):
+        pass
+
+    async def test_slots_of_both_drivers_share_the_session(self):
+        django, native = DjangoDriver(), AsyncpgDriver()
+        pools = [
+            Pool(django, ConnectionProfile("default", django), max_connections=2, acquire_timeout=5),
+            Pool(native, ConnectionProfile("native", native, alias="default"), max_connections=2, acquire_timeout=5),
+        ]
+        router = Router(pools)
+        previous = set_runner(router)
+        native_session = create_session("native", "native")
+        try:
+            for i in REPEAT:
+                async with native_session.atomic():
+                    await tags(native_session).create(name=f"native-{i}")
+                    # A flow inside the transaction nests in it on the other driver's slot.
+                    assert f"native-{i}" in await tag_names()
+                await tags().create(name=f"django-{i}")
+                assert await tags(native_session).filter(name=f"django-{i}").count() == 1
+                results = await asyncio.gather(
+                    *(
+                        tags(create_session(using, f"{using}-{n}")).count()
+                        for using in ("default", "native")
+                        for n in range(4)
+                    )
+                )
+                assert results == [1 + 2 * (i + 1)] * 8
+        finally:
+            set_runner(previous)
+            await router.close()
+        assert await committed_names() == []
+
+    async def test_an_operation_whose_cached_statement_ddl_invalidated_runs_again(self):
+        def change_column_type():
+            with connections["default"].cursor() as cursor:
+                cursor.execute(f"ALTER TABLE {dj.Tag._meta.db_table} ALTER COLUMN name TYPE text")
+
+        async with executor(max_connections=1):
+            assert await tag_names() == ["seed"]
+            await sync_to_async(change_column_type)()
+            # Outside a transaction asyncpg prepares the statement again, as on a connection of its own.
+            assert await tag_names() == ["seed"]
+            await sync_to_async(
+                lambda: (
+                    connections["default"]
+                    .cursor()
+                    .execute(f"ALTER TABLE {dj.Tag._meta.db_table} ALTER COLUMN name TYPE varchar(100)")
+                )
+            )()
+            # Inside a transaction the statement fails, and the transaction with it.
+            with pytest.raises(adorm.DatabaseError, match="cached statement plan is invalid"):
+                async with adorm.atomic():
+                    await tag_names()
+            assert await tag_names() == ["seed"]
+
+    async def test_cancelling_a_statement_of_a_transaction_rolls_the_transaction_back(self):
+        async with executor() as pool, outside() as holder, outside() as monitor:
+            for i in REPEAT:
+                lock = holder.transaction()
+                await lock.start()
+                await holder.execute("LOCK TABLE library_reader IN ACCESS EXCLUSIVE MODE")
+                try:
+
+                    async def blocked(i=i):
+                        session = create_session("default", "blocked")
+                        async with session.atomic():
+                            await tags(session).create(name=f"lost-{i}")
+                            await session.bind(Reader).count()
+
+                    task = asyncio.create_task(blocked())
+                    await waiting_for_lock(monitor)
+                    task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+                finally:
+                    await lock.rollback()
+                assert not shared_of_test(pool).transactions
+                await tags().create(name=f"after-{i}")
+            assert await tag_names() == ["after-0", "after-1", "after-2", "seed"]
+
+
+class UnroutedAliasTests(TestCase):
+    databases = {"default", "second"}
+
+    async def test_a_connection_not_opened_through_the_proxy_cannot_be_shared(self):
+        driver = AsyncpgDriver()
+        pool = Pool(driver, ConnectionProfile("second", driver, alias="second"))
+        router = Router([pool])
+        previous = set_runner(router)
+        try:
+            with pytest.raises(NotSupportedError, match="test proxy"):
+                await tags(create_session("second")).count()
         finally:
             set_runner(previous)
             await router.close()
@@ -1249,6 +1437,17 @@ def shared_of(pool) -> SharedTestConnection:
     return next(iter(pool._slots)).connection._shared
 
 
+def shared_of_test(pool) -> SharedTestConnection:
+    """The shared connection of the running test, also while ``pool`` has no slot."""
+    return (
+        pool._slots
+        and shared_of(pool)
+        or shared_test_connection(
+            TestDatabase("default", connections["default"], open_testcase_atomics(connections["default"]))
+        )
+    )
+
+
 APP_USER = "adorm_test.app_user"
 
 
@@ -1278,6 +1477,37 @@ class DefaultsDriver(ShowingDriver):
 
     def connection_defaults(self, profile):  # noqa: ARG002
         return {APP_USER: "base"}
+
+
+class ShowingAsyncpgConnection(AsyncpgConnection):
+    """`ShowingConnection` of the asyncpg driver."""
+
+    async def _execute(self, operation):
+        label = re.search(r"opt-([a-z]+)", repr(operation))
+        if label is not None:
+            value = await self.conn.fetchval("SELECT current_setting($1, true)", self.driver.setting)
+            ShowingConnection.seen.setdefault(label.group(1), []).append(value)
+        return await super()._execute(operation)
+
+
+class ShowingAsyncpgDriver(AsyncpgDriver):
+    connection_class = ShowingAsyncpgConnection
+
+    def __init__(self, setting="statement_timeout"):
+        self.setting = setting
+
+
+class DefaultsAsyncpgDriver(ShowingAsyncpgDriver):
+    def connection_defaults(self, profile):  # noqa: ARG002
+        return {APP_USER: "base"}
+
+
+def showing_driver(setting="statement_timeout"):
+    return (ShowingAsyncpgDriver if on_asyncpg() else ShowingDriver)(setting=setting)
+
+
+def defaults_driver(setting="statement_timeout"):
+    return (DefaultsAsyncpgDriver if on_asyncpg() else DefaultsDriver)(setting=setting)
 
 
 def seen_on_test_connection():

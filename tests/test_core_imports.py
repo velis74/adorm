@@ -1,5 +1,6 @@
 """The core package imports no ORM or database library; drivers do, in their own subpackages, and so do the model
-generator's Django source (`adorm.codegen.django`), the Django test mode (`adorm.testing.django`) and the Django app
+generator's Django source (`adorm.codegen.django`), the test modes of the drivers (`adorm.testing.django`,
+`adorm.testing.asyncpg`), the cloned test databases (`adorm.testing.clone`) and the Django app
 (`adorm.contrib.django`)."""
 
 import ast
@@ -22,6 +23,8 @@ TARGETS = {"django", "sqlalchemy", "asyncpg", "psycopg", "psycopg2"}
 ORM_SOURCES = {
     PACKAGE / "codegen" / "django.py",
     PACKAGE / "testing" / "django.py",
+    PACKAGE / "testing" / "asyncpg.py",
+    PACKAGE / "testing" / "clone.py",
 }
 
 

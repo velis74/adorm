@@ -7,6 +7,8 @@ from urllib.parse import quote, urlsplit, urlunsplit
 import asyncpg
 import pytest
 
+from adorm.testing.asyncpg import share_test_sessions
+
 
 @pytest.fixture(autouse=True)
 def _forget_content_types():
@@ -247,3 +249,8 @@ async def database(test_database_url):
         await Database(holder, monitor).release()
         await holder.close()
         await monitor.close()
+
+
+# Django's connections of the test database pass through adorm's test proxy, so that the asyncpg driver's slots share
+# the session of a TestCase test; the suite builds its pools from profiles that are not registered.
+share_test_sessions("default")

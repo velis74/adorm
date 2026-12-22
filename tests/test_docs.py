@@ -172,7 +172,11 @@ SUBMODULES = (
     "adorm.query.queryset",
     "adorm.query.tenants",
     "adorm.tenancy",
+    "adorm.testing.asyncpg",
+    "adorm.testing.clone",
     "adorm.testing.django",
+    "adorm.testing.pgproxy",
+    "adorm.testing.shared",
     "adorm.testing.waits",
     "adorm.uuids",
 )

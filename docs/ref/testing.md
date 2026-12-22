@@ -1,10 +1,20 @@
 # Testing
 
 `adorm.testing` holds helpers, defined in `adorm.testing.waits`, that wait until an operation has reached the
-database or a request waits there for a lock. `adorm.testing.django` is the test mode of the
-[Django driver](/topics/django-driver): adorm runs inside Django's `TestCase` and `TransactionTestCase` without changes
-to the test classes. The [testing topic](/topics/testing) shows both in use. `adorm.testing` imports no ORM;
-`adorm.testing.django` imports Django.
+database or a request waits there for a lock. The test modes of the drivers let adorm run inside Django's `TestCase`
+and `TransactionTestCase` without changes to the test classes:
+
+| Module | Holds |
+|---|---|
+| `adorm.testing.shared` | [`SharedSession`](#adorm-testing-shared-sharedsession-test): the test's database session as the slots of every driver share it |
+| `adorm.testing.django` | the test mode of the [Django driver](/topics/django-driver) and the lookup of the test's connection |
+| `adorm.testing.asyncpg` | the test mode of the [native PostgreSQL driver](/topics/postgresql-driver) |
+| `adorm.testing.pgproxy` | [`SessionProxy`](#adorm-testing-pgproxy-sessionproxy-server-host-server-port-none), the PostgreSQL protocol proxy the native driver's test mode attaches through |
+| `adorm.testing.clone` | [`ClonedDatabaseTestCase`](#adorm-testing-clone-cloneddatabasetestcase): test classes on a clone of the test database |
+
+The [testing topic](/topics/testing) shows them in use. `adorm.testing`, `adorm.testing.shared` and
+`adorm.testing.pgproxy` import no ORM or database library; `adorm.testing.django` and `adorm.testing.clone` import
+Django, `adorm.testing.asyncpg` Django and asyncpg.
 
 ```python
 from adorm.testing import LockWait, running_operations, wait_for_lock, wait_for_operation
@@ -153,10 +163,33 @@ if test is not None and test.in_test_case:
 
 ## The shared connection
 
+### `adorm.testing.shared.SharedSession(test)`
+
+The database session of a `TestCase` test as the slots of every driver share it, independent of the driver; `test`
+is the [`TestDatabase`](#adorm-testing-django-testdatabase). [`SharedTestConnection`](#adorm-testing-django-sharedtestconnection-test)
+extends it with the statements on Django's wrapper; the native driver's connections
+([`SharedAsyncpgMixin`](#adorm-testing-asyncpg-sharedasyncpgmixin)) run theirs on their own asyncpg connections.
+
+| Member | Does |
+|---|---|
+| `acquire(connection)`, `release(connection)`, `hold(connection)`, `cancel(connection, cancel)` | as described for `SharedTestConnection` below |
+| `async acquire_async(connection)` | waits on the event loop until no other connection runs a call, then holds the session; cancelling the waiting task ends the wait |
+| `holding(connection)` | an `async with` block between `acquire_async()` and `release()`; a block nested in one of the same connection does not wait |
+| `waiting(connection)` | whether `connection` waits in `acquire_async()` |
+| `option_changes(desired)`, `options_applied(desired, changes)` | the options to set with `SET LOCAL` so that the session runs with `desired` (and the others reset), and recording that they are set |
+| `recover_later(savepoint)`, `take_recoveries()` | a savepoint a connection could not roll back (its call was cancelled, its connection broke) is left to the next call, which runs `ROLLBACK TO SAVEPOINT` and `RELEASE SAVEPOINT` for it, innermost first, before its own statements |
+| `async unwind_async(connection, error)` | `unwind()` from an event loop; the transactions of the Django driver's connections are abandoned on a thread of their own |
+| `innermost(connection)` | whether `connection`'s transaction is the innermost open one |
+
+### `adorm.testing.shared.QUERY_CANCELED`
+
+`"57014"`, also [`adorm.testing.django.QUERY_CANCELED`](#adorm-testing-django-query-canceled).
+
 ### `adorm.testing.django.SharedTestConnection(test)`
 
 The test connection of a `TestCase` as the slots of every pool share it, one per test
-([`shared_test_connection()`](#adorm-testing-django-shared-test-connection-test)).
+([`shared_test_connection()`](#adorm-testing-django-shared-test-connection-test)); a
+[`SharedSession`](#adorm-testing-shared-sharedsession-test) that runs its statements on Django's wrapper.
 
 | Member | Does |
 |---|---|
@@ -170,7 +203,8 @@ The test connection of a `TestCase` as the slots of every pool share it, one per
 | `hold(connection)` | a `with` block between `acquire()` and `release()` |
 | `cancel(connection, cancel)` | cancels `connection`'s running call: `cancel()` (the driver's statement cancel) while it holds the shared connection, else it ends its wait. The owner does not change meanwhile; a cancel never reaches another connection's statement |
 | `apply_options(desired)` | sets the connection options `desired` with `SET LOCAL` and resets the others set before (`SET LOCAL … TO DEFAULT`), in a savepoint of its own (`run_in_savepoint()`); only differences from what is known to be set are sent |
-| `run_in_savepoint(sql, *, keep=True)` | runs `sql` in the savepoint `adorm_options` on the wrapper, on a cursor that Django does not log, so these statements stay out of the test's query log (`assertNumQueries()`, `CaptureQueriesContext`): a statement the database refuses rolls back only that savepoint and raises; without `keep` the savepoint is rolled back after a statement that succeeds too |
+| `run_recoveries()` | runs the statements of `take_recoveries()` on the wrapper; Django code's statements and the Django driver's calls run it after they take the session |
+| `run_in_savepoint(sql, *, keep=True)` | runs `sql` in the savepoint [`OPTIONS_SAVEPOINT`](#adorm-testing-django-options-savepoint) on the wrapper, on a cursor that Django does not log, so these statements stay out of the test's query log (`assertNumQueries()`, `CaptureQueriesContext`): a statement the database refuses rolls back only that savepoint and raises; without `keep` the savepoint is rolled back after a statement that succeeds too |
 | `forget_options()` | treats the options as unknown, after a rollback to a savepoint may have undone a `SET LOCAL`; the next `apply_options()` sets every option it ever set |
 | `unwind(connection, error)` | rolls back `connection`'s transaction and those opened after it; the later ones raise `error` on their next call |
 | `watch_backend()` | adds a notice handler to the test's psycopg 3 connection, once per DB-API connection, that emits each notice as [`NOTICE`](/ref/events#adorm-events-notice) from the connection that holds the shared connection (`owner`); on SQLite instead a progress handler that stops the statements of the owner's cancelled call |
@@ -259,3 +293,159 @@ transaction (SQLite after an interrupted write): the test and the following test
 
 `"57014"`: the SQLSTATE of a call cancelled while it waited for the shared connection, the same as PostgreSQL's for a
 cancelled statement.
+
+### `adorm.testing.django.OPTIONS_SAVEPOINT`
+
+`"adorm_options"`: the savepoint the `SET LOCAL` statements of the connection options run in on the shared
+connection, with either driver.
+
+## The native PostgreSQL driver
+
+`adorm.testing.asyncpg` is the test mode of [`AsyncpgDriver`](/ref/drivers#adorm-drivers-asyncpg-asyncpgdriver).
+Inside a `TestCase` its connections are asyncpg connections attached through the process's
+[`SessionProxy`](#adorm-testing-pgproxy-sessionproxy-server-host-server-port-none) to the session of the test's
+Django connection.
+
+### `adorm.testing.asyncpg.route_test_connection(wrapper)`
+
+Reconnects Django's connection wrapper `wrapper`, just connected, through the process's proxy
+([`session_proxy()`](#adorm-testing-pgproxy-session-proxy-server-host-server-port)) in Django's test environment when
+[`routes_alias()`](#adorm-testing-asyncpg-routes-alias-alias) its alias. Django's `connect()` runs again with `HOST`
+and `PORT` of the proxy, set in `wrapper.settings_dict` only while it connects, and the direct connection is closed;
+clones of the settings (parallel workers, `_nodb_cursor()`) keep the server's address. Only a wrapper whose
+`settings_dict` is the alias's `DATABASES` entry is routed, not one with settings of its own (the Django driver's slots
+outside a `TestCase`, `_nodb_cursor()`) or with `get_new_connection()` replaced on the instance (a hook that opens
+the connection would run twice). A connection with
+`OPTIONS["pool"]`, an `sslmode` that requires SSL, of another backend than PostgreSQL or already through the proxy is
+left as it is. `adorm.drivers.asyncpg.driver` connects it to Django's `connection_created` signal
+(`dispatch_uid="adorm.drivers.asyncpg.route_test_connection"`).
+
+### `adorm.testing.asyncpg.routes_alias(alias)`
+
+Whether Django's connections of `alias` pass through the proxy: `share_test_sessions()` named it, or a registered
+profile of that alias ([`adorm.settings.profiles`](/ref/settings#adorm-settings-profiles)) uses `AsyncpgDriver` (a
+driver given by import path is imported; one that cannot be imported does not count).
+
+### `adorm.testing.asyncpg.share_test_sessions(*aliases)`
+
+Routes Django's connections of `aliases` through the proxy also without a registered profile of the native driver, as
+for pools built from profiles directly. Takes effect for connections Django opens afterwards: call it before the
+first test, as in a `conftest.py`.
+
+```python
+# conftest.py
+from adorm.testing.asyncpg import share_test_sessions
+
+share_test_sessions("default")
+```
+
+### `adorm.testing.asyncpg.shared_asyncpg_connection(driver, profile, emit, test)`
+
+A coroutine: the connection `AsyncpgDriver.open_connection()` returns inside a `TestCase`, of
+`shared_asyncpg_class(driver.connection_class)`, attached to the session of `test` (a
+[`TestDatabase`](#adorm-testing-django-testdatabase)) through the proxy with the startup parameter
+[`ATTACH_PARAMETER`](#adorm-testing-pgproxy-attach-parameter) and the `USER` and `NAME` of the profile's `DATABASES`
+entry. Raises `NotSupportedError` for a profile with `params` that differ from the wrapper's settings or a `connect`
+hook, and with [`NOT_ROUTED`](#adorm-testing-asyncpg-not-routed) when the test's connection did not open through the
+proxy.
+
+### `adorm.testing.asyncpg.NOT_ROUTED`
+
+The message of that `NotSupportedError`, with the alias: it names `share_test_sessions()` and the `DATABASES` options
+that keep a connection off the proxy.
+
+### `adorm.testing.asyncpg.shared_asyncpg_class(cls)`
+
+`cls`, an [`AsyncpgConnection`](/ref/drivers#adorm-drivers-asyncpg-asyncpgconnection) class, with
+[`SharedAsyncpgMixin`](#adorm-testing-asyncpg-sharedasyncpgmixin) in front; one class per `cls`. Anything else raises
+`TypeError`.
+
+### `adorm.testing.asyncpg.SharedAsyncpgMixin`
+
+Makes an `AsyncpgConnection` class use the session of a `TestCase`. Every call holds the session
+([`holding()`](#adorm-testing-shared-sharedsession-test)) while it runs and first runs the recoveries other connections
+left.
+
+| Call | Does |
+|---|---|
+| `begin()` | `SAVEPOINT adorm_tx_<n>`, a savepoint of the test's transaction. Raises [`TransactionOverlapError`](/ref/exceptions#adorm-transactionoverlaperror) while a transaction of another connection is open that the caller's context is not inside; through the router it waits for that transaction first |
+| `execute(operation)` | outside a transaction: raises `TransactionOverlapError` as `begin()` does, else runs the operation in `SAVEPOINT adorm_op_<n>`, rolled back when it fails; an operation whose cached statement the database invalidated (`InvalidCachedStatementError`) runs once more. Inside a transaction: raises `TransactionOverlapError` while a transaction begun inside this one is open; a statement that leaves the session's transaction failed rolls back to the transaction's innermost savepoint at once, and until a rollback the transaction's operations, savepoints and releases raise `InternalError` with SQLSTATE `25P02`. The connection options in effect are set with `SET LOCAL` first ([`option_changes()`](#adorm-testing-shared-sharedsession-test)) |
+| `commit()`, `rollback()` | `RELEASE SAVEPOINT` or `ROLLBACK TO SAVEPOINT` and `RELEASE SAVEPOINT` of the transaction's savepoint; a commit of a failed or rollback-only transaction rolls back and raises `TransactionManagementError`. While a transaction begun inside this one is open, both roll back and `TransactionOverlapError` is raised |
+| `savepoint(name)`, `release_savepoint(name)`, `rollback_to_savepoint(name)` | as `AsyncpgConnection`; raise `TransactionOverlapError` while a transaction begun inside this one is open |
+| `set_options(options, local)` | tries the options with `SET LOCAL` in the savepoint `OPTIONS_SAVEPOINT`, rolled back, so a value the database refuses raises here, then records them |
+| `cancel()`, cancelling the awaiting task | cancels the running statement in the database (the proxy passes the cancel request of the connection that holds the session) or ends the wait for the session; the operation's savepoint, or the transaction, rolls back and the connection becomes unusable |
+| `listen()` | raises `NotSupportedError` with [`NO_NOTIFICATIONS`](#adorm-testing-django-no-notifications) |
+| `call_hook(hook, ...)` | a statement the hook runs on `conn` raises `NotSupportedError`: its effect on the session would reach every slot |
+| `close()` | rolls back an open transaction while the test runs, with those begun inside it, which raise `TransactionOverlapError` on their next call; closes the asyncpg connection, the session stays open |
+| `in_transaction()` | whether the connection's own transaction is open; `in_transaction_block()` is always true: every statement runs inside the test's transaction |
+| `holds_session`, `session_holds` | as on [`SharedConnectionMixin`](#adorm-testing-django-sharedconnectionmixin) |
+
+## The test proxy
+
+`adorm.testing.pgproxy` is a PostgreSQL protocol (version 3) proxy on which several client connections share one
+server session.
+
+### `adorm.testing.pgproxy.SessionProxy(server_host="", server_port=None)`
+
+A proxy to the PostgreSQL server at `server_host` (a host name, an IP address or the directory of the server's Unix
+socket; empty for the local socket in `/run/postgresql`, `/var/run/postgresql` or `/tmp`) and `server_port`
+(default `5432`). `start()` starts its thread and returns once it listens on a Unix socket in a new private temporary
+directory, `host`, with port `port` (`5432`); `close()` stops it, ends every session and removes the directory.
+`has_session(pid)` tells whether a session of the server process `pid` is open on it.
+
+| Client | Gets |
+|---|---|
+| without `ATTACH_PARAMETER` (the owner) | a server connection of its own; its startup and authentication pass through unchanged, and the session ends when it disconnects |
+| with `ATTACH_PARAMETER=<pid>` | the session of that server process without authenticating: the session's current `ParameterStatus` values, a `BackendKeyData` with the real process id and a secret key of its own, the session's transaction status. An unknown process id is refused with SQLSTATE `08004` |
+
+- The clients take turns. A turn starts with a client's first message and ends with the `ReadyForQuery` that answers
+  its last `Sync`, `Query` or `FunctionCall`; extended-protocol messages sent without a `Sync` (`Parse`, `Describe`,
+  `Flush` while asyncpg prepares a statement) keep the turn until the `Sync` follows.
+- Within a turn every server message goes to the client that holds it, `COPY` in both directions included.
+  `ParameterStatus` also goes to every other client; `NoticeResponse` and `NotificationResponse` outside a turn go to
+  every client.
+- A `CancelRequest` with a client's key cancels the running statement only while that client holds the turn.
+- A client that disconnects during its turn has the turn closed: a running statement is cancelled, a `COPY FROM
+  STDIN` fails, an open batch ends with a `Sync`; the replies are discarded. A `Terminate` of an attached client ends
+  only its connection.
+- SSL and GSSAPI encryption requests are refused (`N`); the socket is local.
+
+### `adorm.testing.pgproxy.ATTACH_PARAMETER`
+
+`"adorm.attach"`: the startup parameter of a client that attaches to an open session, the session's server process
+id. The proxy removes it; the server never sees it.
+
+### `adorm.testing.pgproxy.session_proxy(server_host, server_port)`
+
+The running `SessionProxy` of this process to that server, started on the first call; one per server and process. A
+process forked from one with proxies (a parallel test worker) starts its own. The proxies close when the process
+exits.
+
+### `adorm.testing.pgproxy.proxy_at(host)`
+
+The running `SessionProxy` of this process whose socket directory is `host`, else `None`.
+
+## Cloned test databases
+
+### `adorm.testing.clone.ClonedDatabaseTestCase`
+
+A Django `TransactionTestCase` whose class runs on clones of the test databases of its `databases`
+([`cloned_databases()`](#adorm-testing-clone-cloned-databases-aliases)): transactions commit and run concurrently,
+isolated as in production, and the tables are not emptied after each test, so the tests of a class see each other's
+data. Fixtures load before each test. PostgreSQL only.
+
+### `adorm.testing.clone.cloned_databases(aliases)`
+
+A context manager: runs the block on clones of the test databases of `aliases` and yields `{alias: clone name}`. Each
+clone is created with `CREATE DATABASE <test database>_clone_<random> TEMPLATE <test database>` after Django's
+connections of the running thread to the template are closed, and every alias on that database (test mirrors included)
+names the clone in its `NAME` inside the block. PostgreSQL refuses a template another session is connected to; such a
+session (a connection of another thread closing) is waited for up to 5 s, then the `OperationalError` is raised.
+Afterwards the connections of the running thread to the clones are closed, the names restored and the clones dropped
+(`DROP DATABASE … WITH (FORCE)`; when the role may not end a session there, such as a monitoring agent's, the drop
+without `FORCE` is retried for up to 5 s). Another backend raises `NotImplementedError`.
+
+```python
+with cloned_databases(["default"]) as clones:
+    ...   # connections["default"] and new adorm slots use clones["default"]
+```

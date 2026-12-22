@@ -62,9 +62,10 @@ A connection belongs to one slot. It opens with the `DATABASES` entry the profil
   ([slot lifecycle](/topics/pool#slot-lifecycle)).
 - The driver runs only the SQL it compiles and never marks a connection for custom SQL.
 
-In Django's tests the driver runs inside `TransactionTestCase`, on the process's test database. Inside a `TestCase` a
-connection raises `NotSupportedError` when it opens, as it can neither see nor roll back the test's transaction
-([testing](/topics/testing)).
+In Django's tests the driver runs inside `TransactionTestCase` on the process's test database, with connections of its
+own. Inside a `TestCase` its connections attach through a local proxy to the database session of the test's Django
+connection and share it with Django ORM code and the Django driver's slots; a transaction is a savepoint of the test's
+transaction ([testing](/topics/testing#the-native-postgresql-driver-in-a-testcase)).
 
 | `DATABASES` key | asyncpg |
 |---|---|
