@@ -1,0 +1,244 @@
+"""The test proxy (`adorm.testing.pgproxy`) between asyncpg clients and the PostgreSQL server: one client owns a
+session, others attach to it and take turns."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import struct
+import time
+
+from urllib.parse import unquote, urlsplit
+
+import pytest
+
+from adorm.testing.pgproxy import ATTACH_PARAMETER, SessionProxy
+
+asyncpg = pytest.importorskip("asyncpg")
+
+
+@pytest.fixture
+async def proxy(test_database_url):
+    if not test_database_url.startswith("postgres"):
+        pytest.skip("needs PostgreSQL")
+    url = urlsplit(test_database_url)
+    started = SessionProxy(url.hostname or "", url.port).start()
+    started.url = url
+    try:
+        yield started
+    finally:
+        started.close()
+
+
+def credentials(proxy):
+    return {
+        "user": unquote(proxy.url.username or ""),
+        "database": unquote(proxy.url.path.lstrip("/")),
+    }
+
+
+async def own(proxy):
+    """A client that owns a session: it authenticates with the server through the proxy."""
+    return await asyncpg.connect(
+        host=proxy.host, port=proxy.port, password=unquote(proxy.url.password or ""), **credentials(proxy)
+    )
+
+
+async def attach(proxy, owner, **kwargs):
+    """A client attached to ``owner``'s session, without a password."""
+    return await asyncpg.connect(
+        host=proxy.host,
+        port=proxy.port,
+        server_settings={ATTACH_PARAMETER: str(owner.get_server_pid())},
+        **credentials(proxy),
+        **kwargs,
+    )
+
+
+@contextlib.asynccontextmanager
+async def session(proxy, attached=2):
+    owner = await own(proxy)
+    clients = [await attach(proxy, owner) for _ in range(attached)]
+    try:
+        yield owner, *clients
+    finally:
+        for client in clients:
+            await client.close()
+        await owner.close()
+
+
+async def send_cancel(proxy, client):
+    """A ``CancelRequest`` with ``client``'s key, as a client sends it while it waits for its statement."""
+    secret = client._protocol.backend_secret
+    key = secret if isinstance(secret, bytes) else struct.pack("!i", secret)
+    reader, writer = await asyncio.open_unix_connection(os.path.join(proxy.host, f".s.PGSQL.{proxy.port}"))
+    writer.write(struct.pack("!III", 12 + len(key), 80877102, client.get_server_pid()) + key)
+    await writer.drain()
+    await reader.read()
+    writer.close()
+
+
+async def test_attached_clients_share_the_owners_session(proxy):
+    async with session(proxy) as (owner, first, second):
+        assert {client.get_server_pid() for client in (owner, first, second)} == {owner.get_server_pid()}
+        # Replayed at attachment: the session's parameters.
+        assert first.get_server_version() == owner.get_server_version()
+        assert first.get_settings().server_encoding == owner.get_settings().server_encoding
+        await owner.execute("BEGIN; CREATE TEMP TABLE shared_rows (n int); INSERT INTO shared_rows VALUES (1)")
+        assert await first.fetchval("SELECT count(*) FROM shared_rows") == 1
+        await second.execute("INSERT INTO shared_rows VALUES (2)")
+        assert await owner.fetchval("SELECT sum(n) FROM shared_rows") == 3
+        # An attached client that ends its connection leaves the session open.
+        await second.close()
+        assert await owner.fetchval("SELECT sum(n) FROM shared_rows") == 3
+        await owner.execute("ROLLBACK")
+
+
+async def test_clients_take_turns_with_their_prepared_statements(proxy):
+    async with session(proxy, attached=3) as clients:
+
+        async def run(client, n):
+            # asyncpg prepares with Parse, Describe and Flush, then binds and executes with a Sync.
+            results = []
+            for i in range(30):
+                results.append(await client.fetchval("SELECT $1::int * 1000 + $2::int", n, i))
+            return results
+
+        results = await asyncio.gather(*(run(client, n) for n, client in enumerate(clients)))
+        assert results == [[n * 1000 + i for i in range(30)] for n in range(4)]
+
+
+async def test_a_turn_lasts_until_its_statement_answers(proxy):
+    async with session(proxy) as (owner, first, _second):
+        await owner.execute("CREATE TEMP TABLE turn_log (at timestamptz DEFAULT clock_timestamp(), who text)")
+        slow = asyncio.create_task(first.execute("SELECT pg_sleep(0.3); INSERT INTO turn_log (who) VALUES ('slow')"))
+        await asyncio.sleep(0.05)
+        await owner.execute("INSERT INTO turn_log (who) VALUES ('owner')")
+        await slow
+        assert await owner.fetch("SELECT who FROM turn_log ORDER BY at") == [("slow",), ("owner",)]
+
+
+async def test_a_cancel_request_cancels_the_statement_of_the_client_that_holds_the_turn(proxy):
+    async with session(proxy) as (_owner, first, second):
+        for _ in range(3):
+            started = time.monotonic()
+            with pytest.raises(asyncio.TimeoutError):
+                await first.fetchval("SELECT pg_sleep(10)", timeout=0.2)
+            assert time.monotonic() - started < 5
+            # The session goes on: the next statements of both clients run.
+            assert await first.fetchval("SELECT 1") == 1
+            assert await second.fetchval("SELECT 2") == 2
+
+
+async def test_a_cancel_request_of_a_client_without_the_turn_is_ignored(proxy):
+    async with session(proxy) as (owner, first, second):
+        sleeping = asyncio.create_task(first.fetchval("SELECT 7 FROM pg_sleep(0.5)"))
+        await asyncio.sleep(0.1)
+        await send_cancel(proxy, second)
+        await send_cancel(proxy, owner)
+        assert await sleeping == 7
+
+
+async def test_a_client_that_disconnects_during_its_turn_has_the_turn_closed(proxy):
+    async with session(proxy) as (owner, first, _second):
+        running = asyncio.create_task(first.fetchval("SELECT pg_sleep(10)"))
+        await asyncio.sleep(0.1)
+        first.terminate()
+        with contextlib.suppress(Exception):
+            await running
+        started = time.monotonic()
+        assert await owner.fetchval("SELECT 1") == 1
+        assert time.monotonic() - started < 5
+
+
+async def test_a_client_that_disconnects_during_copy_from_stdin_has_the_copy_failed(proxy):
+    async with session(proxy) as (owner, first, _second):
+        await owner.execute("CREATE TEMP TABLE copied (n int)")
+        stalled = asyncio.Event()
+
+        async def rows():
+            yield b"1\n"
+            stalled.set()
+            await asyncio.sleep(30)
+            yield b"2\n"
+
+        copying = asyncio.create_task(first.copy_to_table("copied", source=rows()))
+        await stalled.wait()
+        await asyncio.sleep(0.05)
+        first.terminate()
+        with contextlib.suppress(BaseException):
+            await copying
+        assert await owner.fetchval("SELECT count(*) FROM copied") == 0
+
+
+async def test_copy_runs_on_an_attached_client(proxy):
+    async with session(proxy) as (owner, first, _second):
+        await owner.execute("CREATE TEMP TABLE copied (n int, name text)")
+        await first.copy_records_to_table("copied", records=[(n, f"row-{n}") for n in range(500)])
+        assert await owner.fetchval("SELECT count(*) FROM copied") == 500
+        out = []
+
+        async def sink(chunk):
+            out.append(chunk)
+
+        await first.copy_from_query("SELECT n FROM copied WHERE n < 3 ORDER BY n", output=sink)
+        assert b"".join(out) == b"0\n1\n2\n"
+
+
+async def test_a_parameter_change_reaches_every_client(proxy):
+    async with session(proxy) as (owner, first, second):
+        await owner.execute("SET application_name = 'changed by the owner'")
+        await first.fetchval("SELECT 1")
+        assert first.get_settings().application_name == "changed by the owner"
+        assert second.get_settings().application_name == "changed by the owner"
+        late = await attach(proxy, owner)
+        try:
+            assert late.get_settings().application_name == "changed by the owner"
+        finally:
+            await late.close()
+
+
+async def test_notices_reach_the_client_that_holds_the_turn(proxy):
+    async with session(proxy) as (owner, first, second):
+        seen = {client: [] for client in (owner, first, second)}
+        for client in seen:
+            client.add_log_listener(lambda _conn, message, client=client: seen[client].append(message.message))
+        await first.execute("DO $$ BEGIN RAISE NOTICE 'for the first'; END $$")
+        await asyncio.sleep(0.05)
+        assert seen == {owner: [], first: ["for the first"], second: []}
+
+
+async def test_attaching_to_an_unknown_session_is_refused(proxy):
+    with pytest.raises(asyncpg.PostgresError, match="no session of backend 1 to attach to"):
+        await asyncpg.connect(
+            host=proxy.host, port=proxy.port, server_settings={ATTACH_PARAMETER: "1"}, **credentials(proxy)
+        )
+
+
+async def test_encryption_requests_are_refused(proxy):
+    reader, writer = await asyncio.open_unix_connection(os.path.join(proxy.host, f".s.PGSQL.{proxy.port}"))
+    try:
+        for code in (80877103, 80877104):
+            writer.write(struct.pack("!II", 8, code))
+            await writer.drain()
+            assert await reader.readexactly(1) == b"N"
+    finally:
+        writer.close()
+    with pytest.raises((ConnectionError, OSError, asyncpg.PostgresError)):
+        await asyncpg.connect(host=proxy.host, port=proxy.port, ssl="require", **credentials(proxy))
+
+
+async def test_the_owner_authenticates_with_the_server(proxy):
+    with pytest.raises(asyncpg.InvalidPasswordError):
+        await asyncpg.connect(host=proxy.host, port=proxy.port, password="wrong", **credentials(proxy))  # noqa: S106
+    owner = await own(proxy)
+    try:
+        assert proxy.has_session(owner.get_server_pid())
+    finally:
+        await owner.close()
+    for _ in range(50):
+        if not proxy.has_session(owner.get_server_pid()):
+            break
+        await asyncio.sleep(0.01)
+    assert not proxy.has_session(owner.get_server_pid())
