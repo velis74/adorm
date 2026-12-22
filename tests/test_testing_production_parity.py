@@ -5,17 +5,19 @@ drivers, give the same results.
 The failures that matter: the transaction state a slot reports inside a write's atomic block, inside `atomic()` and
 outside both (``select_for_update()`` refused or allowed), nested blocks, and ``on_commit()`` callbacks."""
 
+from datetime import date
+
 import pytest
 
 from django.test import TestCase, TransactionTestCase
 
 import adorm
 
-from adorm import ConnectionProfile, TransactionManagementError
+from adorm import ConnectionProfile, DataError, TransactionManagementError
 from adorm.drivers.asyncpg import AsyncpgDriver
 from adorm.drivers.django import DjangoDriver
 from adorm.executor import Pool, Router, set_runner
-from tests.generated.library import Tag
+from tests.generated.library import Edition, Tag
 
 
 class Scenarios:
@@ -23,9 +25,10 @@ class Scenarios:
 
     driver_class: type
 
-    async def run_scenario(self, scenario):
+    async def run_scenario(self, scenario, max_connections=2):
         driver = self.driver_class()
-        router = Router([Pool(driver, ConnectionProfile("default", driver), max_connections=2, acquire_timeout=5)])
+        pool = Pool(driver, ConnectionProfile("default", driver), max_connections=max_connections, acquire_timeout=5)
+        router = Router([pool])
         previous = set_runner(router)
         try:
             return await scenario()
@@ -49,6 +52,16 @@ class Scenarios:
             return created, again, await Tag.objects.filter(name="aa").count()
 
         assert await self.run_scenario(scenario) == (True, False, 1)
+
+    async def test_a_write_that_fails_partway_leaves_the_slot_usable(self):
+        async def scenario():
+            await Edition.objects.create(isbn="9780000000104", title="E", pages=3, released=date(2020, 1, 1))
+            with pytest.raises(DataError):  # the parent's row is updated, then the edition's number overflows
+                await Edition.objects.update_or_create(isbn="9780000000104", defaults={"title": "x", "number": 40000})
+            counts = [await Tag.objects.count() for _ in range(3)]
+            return counts, (await Edition.objects.get(isbn="9780000000104")).title
+
+        assert await self.run_scenario(scenario, max_connections=1) == ([0, 0, 0], "E")
 
     async def test_get_or_create_outside_a_transaction(self):
         async def scenario():

@@ -9,6 +9,9 @@
   opens its own transaction through `_begin_block()`, `_commit_block()` and `_rollback_block()`.
 - Test session proxy: the owner's session is registered before its `ReadyForQuery` reaches the client, so
   `has_session()` is true once the owner's connection is open.
+- Native driver: a write outside a transaction that fails partway through (a multi-table `save()` or
+  `update_or_create()` whose second statement fails) no longer leaves its slot raising `TransactionManagementError`
+  (`a write failed partway through`) for every later operation outside a transaction.
 
 ## 0.1.5 - 2026-12-22
 

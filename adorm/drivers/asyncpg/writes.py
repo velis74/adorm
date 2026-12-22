@@ -281,6 +281,7 @@ class Writer:
             connection._usable = False
             raise
         except BaseException:
+            connection._rollback_only = None  # a nested block's mark ends with the rolled-back transaction
             try:
                 await connection._rollback_block()
             except asyncio.CancelledError:
