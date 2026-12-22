@@ -11,12 +11,12 @@ The clients of a session take turns. A turn starts with a client's first message
 that answers its last ``Sync``, ``Query`` or ``FunctionCall``; extended-protocol messages sent without a ``Sync``
 (``Parse``, ``Bind``, ``Describe``, ``Execute``, ``Close``, as asyncpg's ``Parse``, ``Describe`` and ``Flush`` when it
 prepares a statement) keep the turn until the ``Sync`` follows. A ``Flush`` opens no turn of its own: outside the
-client's turn it is passed on at once (psycopg's pipeline mode sends one after its ``Sync``). Messages of other
-clients wait meanwhile; a turn held by an open batch with no message in either direction for `BATCH_TIMEOUT` seconds
-ends the waiting client's connection with `TurnHeldError`. Within a turn every server message goes to the client that
-holds it, ``COPY`` included; ``ParameterStatus`` also goes to every other client, and ``NoticeResponse`` and
-``NotificationResponse`` outside a turn go to all clients. A ``Terminate`` of an attached client ends only its
-connection.
+client's turn it is passed on at once (psycopg's pipeline mode sends one after its ``Sync``). Messages of other clients
+wait meanwhile; a turn held by an open batch with no statement running and no message in either direction for
+`BATCH_TIMEOUT` seconds ends the waiting client's connection with `TurnHeldError`. Within a turn every server message
+goes to the client that holds it, ``COPY`` included; ``ParameterStatus`` also goes to every other client, and
+``NoticeResponse`` and ``NotificationResponse`` outside a turn go to all clients. A ``Terminate`` of an attached client
+ends only its connection.
 
 A ``CancelRequest`` with a client's key cancels the server's running statement only while that client holds the turn;
 the next turn starts once the server has taken the request. A client that disconnects during its turn has the turn
@@ -52,7 +52,8 @@ removes it; the server never sees it."""
 
 BATCH_TIMEOUT = 30.0
 """Seconds a client waits for a turn whose holder keeps an open batch (extended-protocol messages without a ``Sync``,
-no reply owed) without a message in either direction before the proxy ends the waiting client's connection."""
+no reply owed, every ``Execute`` completed) without a message in either direction before the proxy ends the waiting
+client's connection."""
 
 _SSL_REQUEST = 80877103
 _GSSENC_REQUEST = 80877104
@@ -65,6 +66,8 @@ _AUTH_ANSWERED = frozenset({3, 5, 7, 9, 10, 11})
 _BATCHED = frozenset(b"PBDEC")
 # Messages the server answers with a ReadyForQuery: Sync, Query, FunctionCall.
 _SYNCING = frozenset(b"SQF")
+# Server messages that complete an Execute: CommandComplete, EmptyQueryResponse, PortalSuspended, ErrorResponse.
+_COMPLETING = frozenset(b"CIsE")
 _SYNC = b"S\x00\x00\x00\x04"
 _COPY_FAIL = b"f" + struct.pack("!I", 4 + len(b"client disconnected\x00")) + b"client disconnected\x00"
 
@@ -187,6 +190,7 @@ class _Session:
         self.clients: list[_Client] = []
         self.holder: _Client | None = None
         self.owed = 0  # ReadyForQuery messages the server still owes the holder
+        self.running = 0  # the holder's Execute messages the server has not completed
         self.copy_in = False
         self.cancelling: asyncio.Future[None] | None = None
         self._waiters: deque[asyncio.Future[None]] = deque()
@@ -196,7 +200,8 @@ class _Session:
 
     async def take(self, client: _Client) -> None:
         """Wait for ``client``'s turn. Raises `TurnHeldError` once the holder has kept an open batch (no ``Sync``,
-        no reply owed) without a message in either direction for the proxy's ``batch_timeout``."""
+        no reply owed, every ``Execute`` completed) without a message in either direction for the proxy's
+        ``batch_timeout``."""
         loop = asyncio.get_running_loop()
         while self.holder is not client and (self.holder is not None or self.cancelling is not None):
             if self.closed:
@@ -205,9 +210,10 @@ class _Session:
             if left is not None and left <= 0:
                 raise TurnHeldError(
                     f"{self.holder} of backend {self.pid} has held the session's turn for "
-                    f"{self.proxy.batch_timeout:g} s with Parse, Bind, Describe, Execute or Close messages and no Sync "
-                    "(as after a client call that failed or was cancelled between them); the adorm test proxy ended "
-                    "this connection instead of waiting"
+                    f"{self.proxy.batch_timeout:g} s with an open batch (Parse, Bind, Describe, Execute or Close and "
+                    "no Sync), no statement running and no message in either direction, as after a client call that "
+                    "failed or was cancelled between them; the adorm test proxy ended this connection instead of "
+                    "waiting"
                 )
             waiter = loop.create_future()
             self._waiters.append(waiter)
@@ -229,7 +235,9 @@ class _Session:
     def _batch_time_left(self, loop: asyncio.AbstractEventLoop) -> float | None:
         """Seconds until the holder's open batch counts as abandoned; ``None`` when the turn is not held by one."""
         holder, timeout = self.holder, self.proxy.batch_timeout
-        if holder is None or timeout is None or not holder.batch or self.owed > 0 or self.cancelling is not None:
+        if holder is None or timeout is None or not holder.batch or self.owed > 0 or self.running > 0:
+            return None
+        if self.cancelling is not None:
             return None
         return holder.active + timeout - loop.time()
 
@@ -242,6 +250,7 @@ class _Session:
     def end_turn(self) -> None:
         self.holder = None
         self.owed = 0
+        self.running = 0
         self.copy_in = False
         self._wake()
 
@@ -275,6 +284,11 @@ class _Session:
                     holder.send(data)
                     continue
                 holder.send(data)
+                if kind in _COMPLETING and self.running > 0:
+                    # An error ends every Execute of the batch: the server skips the rest until the Sync.
+                    self.running = 0 if kind == ord("E") else self.running - 1
+                    if self.running == 0:
+                        self._wake()  # waiters start the clock of an idle batch
                 if kind == ord("Z"):
                     self.copy_in = False
                     self.owed -= 1
@@ -315,6 +329,8 @@ class _Session:
                     client.batch = False
                 elif kind in _BATCHED:
                     client.batch = True
+                    if kind == ord("E"):
+                        self.running += 1
                 if kind in _SYNCING or kind == ord("H"):
                     await self.writer.drain()
         except TurnHeldError as exc:

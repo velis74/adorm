@@ -423,8 +423,10 @@ directories of processes that no longer exist, left by a process that ended with
 ### `adorm.testing.pgproxy.BATCH_TIMEOUT`
 
 `30.0`: the seconds a client waits for a turn whose holder keeps an open batch (`Parse`, `Bind`, `Describe`,
-`Execute` or `Close` sent without a `Sync`, no reply owed) with no message in either direction. A running statement
-owes a reply and does not count. Such a batch is left by a client call that failed or was cancelled between its
+`Execute` or `Close` sent without a `Sync`) with no message in either direction, while no `ReadyForQuery` is owed and
+every `Execute` of the batch has completed (`CommandComplete`, `EmptyQueryResponse`, `PortalSuspended` or
+`ErrorResponse`). A statement that runs, also one an `Execute` with a `Flush` and no `Sync` started (psycopg's
+pipeline mode), does not count. Such a batch is left by a client call that failed or was cancelled between its
 messages, as asyncpg after an argument it cannot encode, and would otherwise keep every other client waiting.
 
 ### `adorm.testing.pgproxy.TurnHeldError`

@@ -402,3 +402,43 @@ def test_starting_removes_the_directories_of_proxies_whose_process_ended(short_t
         assert os.path.isdir(started.host)
     finally:
         started.close()
+
+
+@pytest.fixture
+def impatient(proxy):
+    """A proxy to the same server whose ``batch_timeout`` is 0.5 s."""
+    started = SessionProxy(proxy.server_host, proxy.server_port, batch_timeout=0.5).start()
+    started.url = proxy.url
+    yield started
+    started.close()
+
+
+async def test_a_statement_of_a_batch_without_a_sync_runs_past_the_batch_timeout(impatient):
+    owner = await connect_psycopg(impatient)
+    attached = await attach(impatient, SimpleNamespace(get_server_pid=lambda: owner.info.backend_pid))
+    try:
+
+        async def pipeline():
+            # fetchone() in pipeline mode sends Execute and Flush; the Sync follows when the block ends.
+            async with owner.pipeline():
+                cursor = await owner.execute("SELECT 7 FROM pg_sleep(1.5)")
+                return await cursor.fetchone()
+
+        async def wait_then_read():
+            await asyncio.sleep(0.3)
+            return await attached.fetchval("SELECT 5")
+
+        async with asyncio.timeout(10):
+            assert await asyncio.gather(pipeline(), wait_then_read()) == [(7,), 5]
+    finally:
+        await attached.close()
+        await owner.close()
+
+
+async def test_an_abandoned_parse_ends_the_waiting_clients_connection(impatient):
+    async with session(impatient, attached=0) as (owner,), raw_attached(impatient, owner) as writer:
+        writer.write(message(b"P", b"\0SELECT 1\0" + struct.pack("!H", 0)))
+        await writer.drain()
+        with pytest.raises(asyncpg.PostgresError, match="has held the session's turn"):
+            async with asyncio.timeout(10):
+                await owner.fetchval("SELECT 2")
