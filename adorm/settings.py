@@ -6,6 +6,7 @@ import asyncio
 import importlib
 import inspect
 import logging
+import sys
 import threading
 import weakref
 
@@ -132,12 +133,26 @@ def _covered_receivers(value: Any, profile: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(entries))
 
 
+def _import_bundled_driver(path: str) -> None:
+    """Import the module of an adorm driver that ``path`` names (``adorm.drivers.<name>``) while Django is loaded: the
+    asyncpg driver's module connects the receiver that routes Django's test connections through the test proxy
+    (`adorm.testing.asyncpg`) before Django connects. A module that fails to import is left to the first use."""
+    module = path.replace(":", ".").rpartition(".")[0]
+    if not module.startswith("adorm.drivers.") or "django" not in sys.modules or module in sys.modules:
+        return
+    try:
+        importlib.import_module(module)
+    except ImportError:
+        logger.debug("importing the driver module %s failed; it is imported again on first use", module)
+
+
 @dataclass(frozen=True, eq=False)
 class ConnectionProfile:
     """A named connection profile: what a session's ``using`` refers to.
 
     ``driver`` is a `Driver` instance, a `Driver` subclass (instantiated without arguments) or the import path of
-    either (``"package.module.Name"`` or ``"package.module:Name"``), imported on first use. ``alias`` is the
+    either (``"package.module.Name"`` or ``"package.module:Name"``), imported on first use; while Django is loaded,
+    the module of an adorm driver (``adorm.drivers.<name>``) is imported when the profile is created. ``alias`` is the
     target's database alias and ``params`` the driver parameters. The hooks:
 
     - ``connect(profile)`` opens a connection in place of the one the driver opens; each driver documents what it
@@ -216,6 +231,8 @@ class ConnectionProfile:
         if self.pool is not None:
             object.__setattr__(self, "pool", PoolSettings.coerce(self.pool))
         object.__setattr__(self, "_driver", driver if isinstance(driver, Driver) else None)
+        if isinstance(driver, str):
+            _import_bundled_driver(driver)
 
     def __copy__(self) -> ConnectionProfile:
         return self

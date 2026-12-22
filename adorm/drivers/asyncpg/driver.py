@@ -14,6 +14,7 @@ from urllib.parse import urlencode
 import asyncpg
 
 from django.core.exceptions import SynchronousOnlyOperation, ValidationError as DjangoValidationError
+from django.db.backends.signals import connection_created
 
 from adorm.drivers.asyncpg.compiler import DjangoCompiler, DjangoStatement
 from adorm.drivers.asyncpg.writes import Writer, WRITES
@@ -320,8 +321,17 @@ class AsyncpgConnection(DriverConnection):
             self._statement = None
             self._cancelled = None
 
+    def in_transaction(self) -> bool:
+        """Whether a transaction (`begin()`) is open on the connection."""
+        return self.conn.is_in_transaction()
+
+    def in_transaction_block(self) -> bool:
+        """Whether statements run inside a transaction block of the database, where a write's atomic block is a
+        savepoint (`adorm.drivers.asyncpg.writes.Writer.atomic()`)."""
+        return self.conn.is_in_transaction()
+
     def _compile(self, query: Any, *, count: bool = False, returning: Any = ()) -> DjangoStatement:
-        in_transaction = self.conn.is_in_transaction()
+        in_transaction = self.in_transaction()
         if count:
             return self.compiler.compile_count(query, in_transaction=in_transaction)
         return self.compiler.compile(query, in_transaction=in_transaction, returning=returning)
@@ -463,7 +473,7 @@ class AsyncpgConnection(DriverConnection):
     async def begin(self) -> None:
         """Start a transaction (``BEGIN``, with the entry's isolation level). Raises `TransactionManagementError` when
         one is open."""
-        if self.conn.is_in_transaction():
+        if self.in_transaction():
             raise TransactionManagementError("a transaction is already open on this connection")
         self._savepoints = []
         self._rollback_only = None
@@ -495,7 +505,7 @@ class AsyncpgConnection(DriverConnection):
             await self._command(sql)
 
     def _savepoint_index(self, name: str) -> int:
-        if not self.conn.is_in_transaction():
+        if not self.in_transaction():
             raise TransactionManagementError("no transaction is open on this connection")
         try:
             return self._savepoints.index(name)
@@ -503,7 +513,7 @@ class AsyncpgConnection(DriverConnection):
             raise TransactionManagementError(f"no savepoint {name!r} is open") from None
 
     async def _savepoint(self, name: str) -> None:
-        if not self.conn.is_in_transaction():
+        if not self.in_transaction():
             raise TransactionManagementError("no transaction is open on this connection")
         if name in self._savepoints:
             raise TransactionManagementError(f"the savepoint {name!r} is already open")
@@ -597,13 +607,19 @@ class AsyncpgDriver(Driver):
     A connection is an ``asyncpg.Connection`` opened with the profile's ``DATABASES`` entry (``alias``) and
     ``params``, which replace keys of that entry; SQL is compiled from Django query sets by a `DjangoCompiler` for the
     same entry and the server's version. Django must be set up (``django.setup()``) before the first connection
-    opens. ``close_timeout`` is how many seconds closing a connection may take before it is aborted.
+    opens. ``close_timeout`` is how many seconds closing a connection may take before it is aborted;
+    ``connection_class`` is the class of the connections it opens.
+
+    In Django's test environment, Django's connections of an alias that a registered profile with this driver uses
+    pass through a local proxy (`adorm.testing.asyncpg`), so that the driver's connections inside a ``TestCase`` share
+    the test's session.
     """
 
     name = "asyncpg"
     mode = "async"
     capabilities = CAPABILITIES
     close_timeout: float = 5.0
+    connection_class: type[AsyncpgConnection] = AsyncpgConnection
 
     def database_key(self, profile: Profile) -> Any:
         """The PostgreSQL database of ``profile`` (`adorm.drivers.django.database_key()`)."""
@@ -618,26 +634,42 @@ class AsyncpgDriver(Driver):
         (`adorm.drivers.django.model_schema_hash()`)."""
         return model_schema_hash(label)
 
+    async def check_listen(self, profile: Profile) -> None:
+        """Also raise `NotSupportedError` inside Django's ``TestCase``, whose shared session receives no notifications
+        (`adorm.testing.asyncpg`)."""
+        from adorm.testing.django import find_test_database, NO_NOTIFICATIONS
+
+        await super().check_listen(profile)
+        test = await find_test_database(profile.alias)
+        if test is not None and test.in_test_case:
+            raise NotSupportedError(NO_NOTIFICATIONS, driver=self.name, unsupported=[NOTIFY])
+
+    async def transaction_turns(self, profile: Profile) -> Any:
+        """Inside Django's ``TestCase``, the turns of the test's session that the slots share
+        (`adorm.testing.django.shared_transaction_turns()`); ``None`` elsewhere."""
+        from adorm.testing.django import shared_transaction_turns
+
+        return await shared_transaction_turns(profile.alias)
+
     async def open_connection(self, profile: Profile, emit: Emit) -> AsyncpgConnection:
         """Open ``profile``'s connection: ``profile.connect(profile)`` when the profile has a ``connect`` hook (its
         result is awaited when awaitable and must be an ``asyncpg.Connection``, else `InterfaceError`), otherwise
         ``asyncpg.connect()`` with `connect_arguments()`. Either way the session time zone is set to Django's for the
         entry and ``OPTIONS["assume_role"]`` is assumed. An alias without a ``DATABASES`` entry raises
         `ProgrammingError` and a backend that is not PostgreSQL `NotSupportedError`, both before anything
-        connects. Inside Django's ``TestCase`` (`adorm.testing.django.find_test_database()`) it raises
-        `NotSupportedError`: its connection could not see or roll back the test's transaction. Connects Django's
+        connects. Inside Django's ``TestCase`` (`adorm.testing.django.find_test_database()`) the connection attaches
+        to the test's session (`adorm.testing.asyncpg.shared_asyncpg_connection()`). Connects Django's
         ``post_migrate`` to `adorm.content_types.clear()`."""
         from adorm.testing.django import find_test_database
 
         clear_content_types_on_migrate()
         test = await find_test_database(profile.alias)
         if test is not None and test.in_test_case:
-            raise NotSupportedError(
-                f"profile {profile.name!r}: the asyncpg driver cannot run inside the transaction of Django's TestCase; "
-                "use TransactionTestCase"
-            )
+            from adorm.testing.asyncpg import shared_asyncpg_connection
+
+            return await shared_asyncpg_connection(self, profile, emit, test)
         conn, compiler = await self._connect(profile)
-        connection = AsyncpgConnection(self, profile, emit, conn, compiler)
+        connection = self.connection_class(self, profile, emit, conn, compiler)
         connection._test = test
         return connection
 
@@ -661,9 +693,7 @@ class AsyncpgDriver(Driver):
                 if not isinstance(conn, asyncpg.Connection):
                     raise InterfaceError(f"the connect hook of {profile.name!r} returned {conn!r}, not a connection")
             await _configure(conn, settings_dict, time_zone)
-            compiler = DjangoCompiler(
-                profile.alias, server_version=server_version_num(conn.get_server_version()), params=profile.params
-            )
+            compiler = compiler_for(profile, conn)
         except BaseException as exc:
             if isinstance(conn, asyncpg.Connection):
                 conn.terminate()
@@ -700,6 +730,13 @@ class AsyncpgMonitor(DatabaseMonitor):
             logger.exception("closing the asyncpg monitor failed")
 
 
+def compiler_for(profile: Profile, conn: asyncpg.Connection) -> DjangoCompiler:
+    """The `DjangoCompiler` of ``profile`` for the server ``conn`` is connected to."""
+    return DjangoCompiler(
+        profile.alias, server_version=server_version_num(conn.get_server_version()), params=profile.params
+    )
+
+
 def server_version_num(version: Any) -> int:
     """PostgreSQL's ``server_version_num`` for an asyncpg ``ServerVersion`` (``170006`` for 17.6, ``90624`` for
     9.6.24); asyncpg reads 17.6 as ``major`` 17, ``micro`` 6."""
@@ -731,3 +768,17 @@ def _time_zone(settings_dict: Mapping[str, Any]) -> str:
     if not settings.USE_TZ:
         return settings.TIME_ZONE
     return settings_dict.get("TIME_ZONE") or "UTC"
+
+
+def _route_test_connection(sender: Any, connection: Any, **kwargs: Any) -> None:  # noqa: ARG001 - a receiver
+    """``connection_created`` receiver: in Django's test environment, Django's connection of an alias that a profile
+    of this driver uses reconnects through the test proxy (`adorm.testing.asyncpg.route_test_connection()`)."""
+    from adorm.testing.django import in_test_environment
+
+    if in_test_environment():
+        from adorm.testing.asyncpg import route_test_connection
+
+        route_test_connection(connection)
+
+
+connection_created.connect(_route_test_connection, dispatch_uid="adorm.drivers.asyncpg.route_test_connection")

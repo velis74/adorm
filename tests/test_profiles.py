@@ -1660,3 +1660,15 @@ async def test_close_pools_closes_the_router_once():
     assert pool.closed
     assert adorm.settings.default_router(create=False) is None
     assert adorm.settings.default_router() is not router
+
+
+def test_a_bundled_driver_named_by_path_is_imported_with_the_profile_while_django_is_loaded(monkeypatch):
+    imported = []
+    monkeypatch.setattr(adorm.settings.importlib, "import_module", imported.append)
+    monkeypatch.delitem(sys.modules, "adorm.drivers.asyncpg")
+    ConnectionProfile("native", "adorm.drivers.asyncpg.AsyncpgDriver")
+    ConnectionProfile("own", "mysite.drivers.OwnDriver")
+    assert imported == ["adorm.drivers.asyncpg"]
+    monkeypatch.delitem(sys.modules, "django")
+    ConnectionProfile("native", "adorm.drivers.asyncpg:AsyncpgDriver")
+    assert imported == ["adorm.drivers.asyncpg"]
