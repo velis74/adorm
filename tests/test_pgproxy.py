@@ -333,3 +333,38 @@ async def test_a_statement_of_a_batch_a_client_leaves_without_a_sync_is_cancelle
         async with asyncio.timeout(8):
             assert await owner.fetchval("SELECT 1") == 1
         assert time.monotonic() - started < 3
+
+
+async def test_a_turn_held_by_an_abandoned_batch_ends_the_waiting_clients_connection(proxy, caplog):
+    impatient = SessionProxy(proxy.server_host, proxy.server_port, batch_timeout=0.5).start()
+    impatient.url = proxy.url
+    try:
+        async with session(impatient, attached=0) as (owner,), raw_attached(impatient, owner) as writer:
+            # As asyncpg after an argument it cannot encode: the statement is prepared, no Sync follows.
+            writer.write(execute_without_sync("SELECT 1"))
+            await writer.drain()
+            started = time.monotonic()
+            with pytest.raises(asyncpg.PostgresError, match="an attached client of backend .* has held the session"):
+                async with asyncio.timeout(10):
+                    await owner.fetchval("SELECT 2")
+            assert 0.5 <= time.monotonic() - started < 5
+            assert "has held the session's turn for 0.5 s" in caplog.text
+    finally:
+        impatient.close()
+
+
+async def test_a_batch_that_keeps_exchanging_messages_holds_its_turn(proxy):
+    impatient = SessionProxy(proxy.server_host, proxy.server_port, batch_timeout=0.5).start()
+    impatient.url = proxy.url
+    try:
+        async with session(impatient) as (owner, first, _second):
+            # An asyncpg prepare (Parse, Describe, Flush) answered at once, then its Bind, Execute and Sync.
+            for _ in range(20):
+                assert await first.fetchval("SELECT $1::int", 7) == 7
+            # A statement that runs longer than the limit while a Sync is owed.
+            slow = asyncio.create_task(first.fetchval("SELECT 3 FROM pg_sleep(1)"))
+            await asyncio.sleep(0.1)
+            assert await owner.fetchval("SELECT 4") == 4
+            assert await slow == 3
+    finally:
+        impatient.close()

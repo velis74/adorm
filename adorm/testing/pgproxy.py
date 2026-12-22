@@ -11,10 +11,12 @@ The clients of a session take turns. A turn starts with a client's first message
 that answers its last ``Sync``, ``Query`` or ``FunctionCall``; extended-protocol messages sent without a ``Sync``
 (``Parse``, ``Bind``, ``Describe``, ``Execute``, ``Close``, as asyncpg's ``Parse``, ``Describe`` and ``Flush`` when it
 prepares a statement) keep the turn until the ``Sync`` follows. A ``Flush`` opens no turn of its own: outside the
-client's turn it is passed on at once (psycopg's pipeline mode sends one after its ``Sync``).
-Messages of other clients wait meanwhile. Within a turn every server message goes to the client that holds it, ``COPY``
-included; ``ParameterStatus`` also goes to every other client, and ``NoticeResponse`` and ``NotificationResponse``
-outside a turn go to all clients. A ``Terminate`` of an attached client ends only its connection.
+client's turn it is passed on at once (psycopg's pipeline mode sends one after its ``Sync``). Messages of other
+clients wait meanwhile; a turn held by an open batch with no message in either direction for `BATCH_TIMEOUT` seconds
+ends the waiting client's connection with `TurnHeldError`. Within a turn every server message goes to the client that
+holds it, ``COPY`` included; ``ParameterStatus`` also goes to every other client, and ``NoticeResponse`` and
+``NotificationResponse`` outside a turn go to all clients. A ``Terminate`` of an attached client ends only its
+connection.
 
 A ``CancelRequest`` with a client's key cancels the server's running statement only while that client holds the turn;
 the next turn starts once the server has taken the request. A client that disconnects during its turn has the turn
@@ -38,13 +40,17 @@ import threading
 
 from collections import deque
 
-__all__ = ["ATTACH_PARAMETER", "SessionProxy", "proxy_at", "session_proxy"]
+__all__ = ["ATTACH_PARAMETER", "BATCH_TIMEOUT", "SessionProxy", "TurnHeldError", "proxy_at", "session_proxy"]
 
 logger = logging.getLogger("adorm.testing.pgproxy")
 
 ATTACH_PARAMETER = "adorm.attach"
 """The startup parameter of a client that attaches to an open session: the session's backend process id. The proxy
 removes it; the server never sees it."""
+
+BATCH_TIMEOUT = 30.0
+"""Seconds a client waits for a turn whose holder keeps an open batch (extended-protocol messages without a ``Sync``,
+no reply owed) without a message in either direction before the proxy ends the waiting client's connection."""
 
 _SSL_REQUEST = 80877103
 _GSSENC_REQUEST = 80877104
@@ -87,15 +93,26 @@ def _startup_packet(code: int, parameters: dict[str, str]) -> bytes:
     return struct.pack("!II", len(body) + 8, code) + body
 
 
-class _Client:
-    __slots__ = ("batch", "gone", "key", "owner", "writer")
+class TurnHeldError(Exception):
+    """A client waited for a turn that another client holds with an open batch past ``SessionProxy.batch_timeout``.
+    The proxy logs it, sends the waiting client a ``FATAL`` error with SQLSTATE ``55P03`` and ends its connection."""
 
-    def __init__(self, writer: asyncio.StreamWriter, key: bytes, owner: bool) -> None:
+
+class _Client:
+    __slots__ = ("active", "application", "batch", "gone", "key", "owner", "writer")
+
+    def __init__(self, writer: asyncio.StreamWriter, key: bytes, owner: bool, application: str = "") -> None:
         self.writer = writer
         self.key = key
         self.owner = owner
+        self.application = application
         self.batch = False  # extended-protocol messages sent since the last Sync
         self.gone = False
+        self.active = 0.0  # event loop time of the last message to or from the client in its turn
+
+    def __str__(self) -> str:
+        kind = "the owner" if self.owner else "an attached client"
+        return f"{kind} (application_name {self.application!r})" if self.application else kind
 
     def send(self, data: bytes) -> None:
         if not self.gone and not self.writer.is_closing():
@@ -124,19 +141,43 @@ class _Session:
     # Turns
 
     async def take(self, client: _Client) -> None:
+        """Wait for ``client``'s turn. Raises `TurnHeldError` once the holder has kept an open batch (no ``Sync``,
+        no reply owed) without a message in either direction for the proxy's ``batch_timeout``."""
+        loop = asyncio.get_running_loop()
         while self.holder is not client and (self.holder is not None or self.cancelling is not None):
             if self.closed:
                 raise ConnectionResetError("the session ended")
-            waiter = asyncio.get_running_loop().create_future()
+            left = self._batch_time_left(loop)
+            if left is not None and left <= 0:
+                raise TurnHeldError(
+                    f"{self.holder} of backend {self.pid} has held the session's turn for "
+                    f"{self.proxy.batch_timeout:g} s with Parse, Bind, Describe, Execute or Close messages and no Sync "
+                    "(as after a client call that failed or was cancelled between them); the adorm test proxy ended "
+                    "this connection instead of waiting"
+                )
+            waiter = loop.create_future()
             self._waiters.append(waiter)
             try:
-                await waiter
+                if left is None:
+                    await waiter
+                else:
+                    with contextlib.suppress(TimeoutError):
+                        async with asyncio.timeout(left):
+                            await waiter
             finally:
                 with contextlib.suppress(ValueError):
                     self._waiters.remove(waiter)
         if self.closed:
             raise ConnectionResetError("the session ended")
         self.holder = client
+        client.active = loop.time()
+
+    def _batch_time_left(self, loop: asyncio.AbstractEventLoop) -> float | None:
+        """Seconds until the holder's open batch counts as abandoned; ``None`` when the turn is not held by one."""
+        holder, timeout = self.holder, self.proxy.batch_timeout
+        if holder is None or timeout is None or not holder.batch or self.owed > 0 or self.cancelling is not None:
+            return None
+        return holder.active + timeout - loop.time()
 
     def _wake(self) -> None:
         while self._waiters:
@@ -175,6 +216,7 @@ class _Session:
                     elif kind != ord("S"):
                         logger.warning("dropped a server message %r outside a turn", chr(kind))
                     continue
+                holder.active = asyncio.get_running_loop().time()
                 if kind == ord("S"):
                     holder.send(data)
                     continue
@@ -212,6 +254,7 @@ class _Session:
                     await self.writer.drain()
                     continue
                 await self.take(client)
+                client.active = asyncio.get_running_loop().time()
                 self.writer.write(data)
                 if kind in _SYNCING:
                     self.owed += 1
@@ -220,6 +263,11 @@ class _Session:
                     client.batch = True
                 if kind in _SYNCING or kind == ord("H"):
                     await self.writer.drain()
+        except TurnHeldError as exc:
+            logger.error("%s", exc)
+            client.send(_error("55P03", str(exc)))
+            with contextlib.suppress(ConnectionError):
+                await client.writer.drain()
         except (asyncio.IncompleteReadError, ConnectionError):
             pass
         finally:
@@ -295,11 +343,19 @@ class SessionProxy:
     ``server_host`` is a host name, an IP address or the directory of the server's Unix socket (an absolute path);
     empty means the Unix socket in ``/run/postgresql``, ``/var/run/postgresql`` or ``/tmp``, the first that exists, as
     libpq looks for it. Clients connect to `host` (a directory: the Unix socket's) and `port`. `start()` starts the
-    proxy's thread; `close()` stops it and ends every session.
+    proxy's thread; `close()` stops it and ends every session. ``batch_timeout`` (`BATCH_TIMEOUT`; ``None`` for no
+    limit) bounds how long a client waits for a turn held by an open batch (`TurnHeldError`).
     """
 
-    def __init__(self, server_host: str = "", server_port: int | str | None = None) -> None:
+    def __init__(
+        self,
+        server_host: str = "",
+        server_port: int | str | None = None,
+        *,
+        batch_timeout: float | None = BATCH_TIMEOUT,
+    ) -> None:
         self.server_host = server_host or ""
+        self.batch_timeout = batch_timeout
         self.server_port = int(server_port or 5432)
         self.host = ""
         self.port = _SOCKET_PORT
@@ -405,10 +461,11 @@ class SessionProxy:
                 return
             parameters = _startup_parameters(body[4:])
             attach = parameters.pop(ATTACH_PARAMETER, None)
+            application = parameters.get("application_name", "")
             if attach is None:
-                await self._own(reader, writer, _startup_packet(code, parameters))
+                await self._own(reader, writer, _startup_packet(code, parameters), application)
             else:
-                await self._attach(reader, writer, attach)
+                await self._attach(reader, writer, attach, application)
         except (asyncio.IncompleteReadError, ConnectionError):
             pass
         except Exception:
@@ -416,7 +473,9 @@ class SessionProxy:
         finally:
             writer.close()
 
-    async def _own(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, startup: bytes) -> None:
+    async def _own(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, startup: bytes, application: str
+    ) -> None:
         try:
             server_reader, server_writer = await self.open_server()
         except OSError as exc:
@@ -450,7 +509,7 @@ class SessionProxy:
         except BaseException:
             session.close()
             raise
-        owner = _Client(writer, session.key, owner=True)
+        owner = _Client(writer, session.key, owner=True, application=application)
         session.clients.append(owner)
         self._sessions[session.pid] = session
         await writer.drain()
@@ -461,7 +520,9 @@ class SessionProxy:
             session.close()
             await pump
 
-    async def _attach(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, attach: str) -> None:
+    async def _attach(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, attach: str, application: str
+    ) -> None:
         try:
             session = self._sessions[int(attach)]
         except (KeyError, ValueError):
@@ -471,7 +532,7 @@ class SessionProxy:
         key = secrets.token_bytes(len(session.key) or 4)
         while key == session.key or session.client_by_key(key) is not None:
             key = secrets.token_bytes(len(key))
-        client = _Client(writer, key, owner=False)
+        client = _Client(writer, key, owner=False, application=application)
         writer.write(
             _message(b"R", struct.pack("!I", 0))
             + b"".join(session.parameters.values())

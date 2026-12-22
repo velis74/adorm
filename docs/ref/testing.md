@@ -9,7 +9,7 @@ and `TransactionTestCase` without changes to the test classes:
 | `adorm.testing.shared` | [`SharedSession`](#adorm-testing-shared-sharedsession-test): the test's database session as the slots of every driver share it |
 | `adorm.testing.django` | the test mode of the [Django driver](/topics/django-driver) and the lookup of the test's connection |
 | `adorm.testing.asyncpg` | the test mode of the [native PostgreSQL driver](/topics/postgresql-driver) |
-| `adorm.testing.pgproxy` | [`SessionProxy`](#adorm-testing-pgproxy-sessionproxy-server-host-server-port-none), the PostgreSQL protocol proxy the native driver's test mode attaches through |
+| `adorm.testing.pgproxy` | [`SessionProxy`](#adorm-testing-pgproxy-sessionproxy-server-host-server-port-none-batch-timeout-batch-timeout), the PostgreSQL protocol proxy the native driver's test mode attaches through |
 | `adorm.testing.clone` | [`ClonedDatabaseTestCase`](#adorm-testing-clone-cloneddatabasetestcase): test classes on a clone of the test database |
 
 The [testing topic](/topics/testing) shows them in use. `adorm.testing`, `adorm.testing.shared` and
@@ -303,8 +303,8 @@ connection, with either driver.
 
 `adorm.testing.asyncpg` is the test mode of [`AsyncpgDriver`](/ref/drivers#adorm-drivers-asyncpg-asyncpgdriver).
 Inside a `TestCase` its connections are asyncpg connections attached through the process's
-[`SessionProxy`](#adorm-testing-pgproxy-sessionproxy-server-host-server-port-none) to the session of the test's
-Django connection.
+[`SessionProxy`](#adorm-testing-pgproxy-sessionproxy-server-host-server-port-none-batch-timeout-batch-timeout)
+to the session of the test's Django connection.
 
 ### `adorm.testing.asyncpg.route_test_connection(wrapper)`
 
@@ -385,13 +385,14 @@ left.
 `adorm.testing.pgproxy` is a PostgreSQL protocol (version 3) proxy on which several client connections share one
 server session.
 
-### `adorm.testing.pgproxy.SessionProxy(server_host="", server_port=None)`
+### `adorm.testing.pgproxy.SessionProxy(server_host="", server_port=None, *, batch_timeout=BATCH_TIMEOUT)`
 
 A proxy to the PostgreSQL server at `server_host` (a host name, an IP address or the directory of the server's Unix
 socket; empty for the local socket in `/run/postgresql`, `/var/run/postgresql` or `/tmp`) and `server_port`
 (default `5432`). `start()` starts its thread and returns once it listens on a Unix socket in a new private temporary
 directory, `host`, with port `port` (`5432`); `close()` stops it, ends every session and removes the directory.
-`has_session(pid)` tells whether a session of the server process `pid` is open on it.
+`has_session(pid)` tells whether a session of the server process `pid` is open on it. `batch_timeout` (seconds,
+`None` for no limit) bounds a wait for a turn held by an open batch ([`TurnHeldError`](#adorm-testing-pgproxy-turnhelderror)).
 
 | Client | Gets |
 |---|---|
@@ -412,6 +413,20 @@ directory, `host`, with port `port` (`5432`); `close()` stops it, ends every ses
   discarded. A `Terminate` of an attached client ends
   only its connection.
 - SSL and GSSAPI encryption requests are refused (`N`); the socket is local.
+
+### `adorm.testing.pgproxy.BATCH_TIMEOUT`
+
+`30.0`: the seconds a client waits for a turn whose holder keeps an open batch (`Parse`, `Bind`, `Describe`,
+`Execute` or `Close` sent without a `Sync`, no reply owed) with no message in either direction. A running statement
+owes a reply and does not count. Such a batch is left by a client call that failed or was cancelled between its
+messages, as asyncpg after an argument it cannot encode, and would otherwise keep every other client waiting.
+
+### `adorm.testing.pgproxy.TurnHeldError`
+
+Raised in the proxy for a client whose wait passed `batch_timeout`: the proxy logs it (logger
+`adorm.testing.pgproxy`), sends the waiting client a `FATAL` error with SQLSTATE `55P03` whose message names the client
+that holds the turn (owner or attached, with its `application_name`) and the backend, and ends the waiting client's
+connection. The holder keeps its turn.
 
 ### `adorm.testing.pgproxy.ATTACH_PARAMETER`
 
