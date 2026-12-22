@@ -561,7 +561,8 @@ class SessionProxy:
             await server_writer.drain()
             while True:
                 kind, data = await _read_message(server_reader)
-                writer.write(data)
+                if kind != ord("Z"):
+                    writer.write(data)  # ReadyForQuery follows the session's registration
                 if kind == ord("S"):
                     session.parameters[data[5:].split(b"\x00", 1)[0]] = data
                 elif kind == ord("K"):
@@ -585,6 +586,7 @@ class SessionProxy:
         owner = _Client(writer, session.key, owner=True, application=application)
         session.clients.append(owner)
         self._sessions[session.pid] = session
+        writer.write(data)
         await writer.drain()
         pump = asyncio.create_task(session.pump())
         try:

@@ -7,6 +7,8 @@
   (`select_for_update cannot be used outside of a transaction.`). The block is a savepoint in the operation's
   savepoint. `AsyncpgConnection.in_transaction_block()` is removed; `Writer.atomic()` asks `in_transaction()` and
   opens its own transaction through `_begin_block()`, `_commit_block()` and `_rollback_block()`.
+- Test session proxy: the owner's session is registered before its `ReadyForQuery` reaches the client, so
+  `has_session()` is true once the owner's connection is open.
 
 ## 0.1.5 - 2026-12-22
 
