@@ -5,9 +5,9 @@
 - Test session proxy (`adorm.testing.pgproxy`): a `Flush` no longer keeps a client's turn open. psycopg's pipeline mode
   (also `cursor.executemany()`) sends one after its `Sync`, and the other clients of the session waited for ever.
 - Test session proxy: a client that waits for a turn held by an open batch (`Parse` … `Execute` without a `Sync`, left
-  by a client call that failed or was cancelled between them) with no message in either direction for
-  `BATCH_TIMEOUT` (30) seconds gets a `FATAL` error naming the holder and its connection ends; the proxy logs
-  `TurnHeldError`. `SessionProxy(batch_timeout=)` changes the limit.
+  by a client call that failed or was cancelled between them) with no statement running and no message in either
+  direction for `BATCH_TIMEOUT` (30) seconds gets a `FATAL` error naming the holder and its connection ends; the proxy
+  logs `TurnHeldError`. `SessionProxy(batch_timeout=)` changes the limit.
 - Test session proxy: a client that disconnects during its turn after an `Execute` without a `Sync` has the statement
   cancelled.
 - Test session proxy: starting a proxy removes the current user's socket directories of proxies whose process ended
