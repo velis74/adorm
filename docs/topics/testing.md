@@ -1,15 +1,17 @@
 # Testing
 
 Code that uses adorm is tested with Django's test classes unchanged. While Django's test environment is set up
-(Django's test runner, its parallel workers, pytest-django), the [Django driver](/topics/django-driver) looks up the
-test's database connection whenever a slot opens a connection:
+(Django's test runner, its parallel workers, pytest-django), the [Django driver](/topics/django-driver) and the
+[native PostgreSQL driver](/topics/postgresql-driver) look up the test's database connection whenever a slot opens a
+connection:
 
 | Test | Slots |
 |---|---|
-| `TestCase` (pytest-django's `django_db`) | share the test's connection: they see the test's data, and everything they write is rolled back with the test |
+| `TestCase` (pytest-django's `django_db`) | share the test's database session: they see the test's data, and everything they write is rolled back with the test |
 | `TransactionTestCase` (`django_db(transaction=True)`) | open connections of their own to the process's test database, as in production |
 
-No setting, base class or test runner is needed; the parts are in [`adorm.testing.django`](/ref/testing).
+No setting, base class or test runner is needed; the parts are in [`adorm.testing`](/ref/testing). The native
+driver shares the session through a local proxy ([below](#the-native-postgresql-driver-in-a-testcase)).
 
 ## Inside a `TestCase`
 
@@ -208,12 +210,66 @@ class RaceTests(TransactionTestCase):
         assert sum(isinstance(r, adorm.IntegrityError) for r in results) == 1
 ```
 
-The [native PostgreSQL driver](/topics/postgresql-driver) works in a `TransactionTestCase`. Inside a `TestCase` it
-raises `NotSupportedError`: its own connection can neither see nor roll back the test's transaction.
-
 The test case's `flush` deletes the content type rows and Django's `post_migrate` creates them again with other ids.
 Both drivers clear [`adorm.content_types`](/ref/models#adorm-contenttypes) on that signal, so a content type id read in
 one test is not used in the next.
+
+## The native PostgreSQL driver in a `TestCase`
+
+Inside a `TestCase` the native driver's slots use the test's database session as the Django driver's slots use the
+test's connection: everything in the sections above applies to both drivers, and slots of both drivers share one
+session. Each slot has an asyncpg connection of its own, attached through a local proxy to the session of Django's
+connection; the slots and Django ORM code take turns on that session, and the proxy passes each turn's messages
+between the session and the client that holds it.
+
+In Django's test environment, Django opens its connections of an alias through the proxy when a profile of that alias
+uses the native driver ([registered profiles](/ref/settings#run-time-profiles), also those that name the driver by
+import path). Nothing else changes for Django: its connection authenticates with the server as before and runs the
+same statements. The proxy runs on a thread of its own and listens on a Unix socket in a private temporary
+directory; each test process (each parallel worker) has its own.
+
+The proxy cannot be used, and an operation inside a `TestCase` raises `NotSupportedError`, for:
+
+- an alias whose `DATABASES` entry has `OPTIONS["pool"]` (psycopg's pool) or an `sslmode` that requires SSL;
+- an alias whose profiles of the native driver are created after Django connected (a pool built from a profile that
+  is not registered): [`share_test_sessions(alias)`](/ref/testing#adorm-testing-asyncpg-share-test-sessions-aliases)
+  before the first test routes it.
+
+What differs from a connection of its own:
+
+| | In a `TestCase` |
+|---|---|
+| `atomic()` | a savepoint of the test's transaction (`adorm_tx_<n>`); nested blocks are savepoints inside it |
+| an operation outside a transaction | runs in a savepoint of its own (`adorm_op_<n>`), so a failure leaves the test's transaction usable |
+| a cached statement the database invalidated (`InvalidCachedStatementError` after DDL in the test, such as `ALTER TABLE`) | outside a transaction the operation runs once more with a new statement, as asyncpg does on its own; inside a transaction it fails and the transaction rolls back, as in production |
+| connection options | `SET LOCAL` before each operation, as for the Django driver |
+| a statement that fails inside a transaction | rolls back to the transaction's innermost savepoint at once; further operations of the transaction raise until it, or that savepoint, is rolled back |
+| a cancelled statement | is cancelled in the database; its operation's savepoint, or its transaction, rolls back and the slot leaves the pool, as in production |
+| `adorm.listen()`, SQL a profile hook runs | raise `NotSupportedError`, as for the Django driver |
+
+## Concurrent transactions on a cloned database
+
+`TransactionTestCase` empties every table after each test. A test class of
+[`ClonedDatabaseTestCase`](/ref/testing#adorm-testing-clone-cloneddatabasetestcase) instead runs on a database created
+from the test database as a template (`CREATE DATABASE … TEMPLATE`) and dropped after the class. Its transactions
+commit and run concurrently, isolated as in production, with either driver: races, row locks and cancelling a
+statement that waits for a lock. Creating and dropping a clone of a small database takes a few tenths of a second, so
+the class suits the few tests that need real concurrency.
+
+```python
+from adorm.testing.clone import ClonedDatabaseTestCase
+
+
+class TransferRaceTests(ClonedDatabaseTestCase):
+    async def test_one_of_two_transfers_waits_for_the_row_lock(self):
+        holding, release = asyncio.Event(), asyncio.Event()
+        ...
+```
+
+- The tests of a class share its clone and see each other's committed data; tables are not emptied between them.
+- The clone holds what the test database holds when the class starts: migrations and data a `TransactionTestCase`
+  left behind, but not `setUpTestData()` (a `TestCase` hook); fixtures load before each test.
+- PostgreSQL only. Every alias on the cloned database (test mirrors included) uses the clone within the class.
 
 ## Waiting until an operation is in the database
 
@@ -301,7 +357,8 @@ driver ([`find_test_database()`](/ref/testing#adorm-testing-django-find-test-dat
 
 ## Parallel runs and pools across tests
 
-`manage.py test --parallel` gives each worker its own clone of the test database; the worker's slots use it.
+`manage.py test --parallel` gives each worker its own clone of the test database; the worker's slots use it. Each
+worker process runs its own proxy for the native driver (pytest-xdist workers too).
 
 A pool belongs to its event loop. Django's async test methods and pytest-asyncio's default function-scoped loop give
 each test a loop, and the default router's pools close with it. When a pool outlives its test (a session-scoped loop):

@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.1.4 - 2026-12-22
+
+- Test mode of the native PostgreSQL driver: inside Django's `TestCase` its connections share the test's database
+  session with Django ORM code and the Django driver's slots, through a local PostgreSQL protocol proxy per test
+  process (`adorm.testing.pgproxy.SessionProxy`), instead of raising `NotSupportedError`. In Django's test environment
+  Django opens its connections of an alias through the proxy when a registered profile of the alias uses
+  `AsyncpgDriver` (`adorm.testing.asyncpg.route_test_connection()`, on Django's `connection_created`);
+  `share_test_sessions(*aliases)` does it for pools built from profiles that are not registered. A transaction is a
+  savepoint of the test's transaction, an operation outside a transaction runs in a savepoint of its own, connection
+  options are set with `SET LOCAL`, and flows take turns as on the Django driver. `AsyncpgDriver.transaction_turns()`
+  and `check_listen()` follow the Django driver inside a `TestCase`; `AsyncpgDriver.connection_class` names the class
+  of its connections.
+- `adorm.testing.shared.SharedSession`: the driver-independent part of the shared test session (turns, transaction
+  stack, connection options, `hold()` and `holding()`); `adorm.testing.django.SharedTestConnection` extends it.
+  `adorm.testing.django.OPTIONS_SAVEPOINT` names the savepoint of the options' `SET LOCAL`.
+- `adorm.testing.clone.ClonedDatabaseTestCase` and `cloned_databases(aliases)`: test classes on a clone of the test
+  database (`CREATE DATABASE … TEMPLATE`), dropped after the class, with committed, concurrent transactions and no
+  emptying of tables between tests.
+- `ConnectionProfile` imports the module of a bundled driver named by import path when it is created while Django is
+  loaded.
+- A slot whose serving task is cancelled (an event loop that ends while an operation of it is in flight) no longer
+  keeps the release of its lease waiting: `asyncio.run()` returns.
+
 ## 0.1.3 - 2026-12-17
 
 - Development status: beta (package classifier `Development Status :: 4 - Beta`).

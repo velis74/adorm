@@ -66,7 +66,7 @@ A named connection profile, frozen. It satisfies the driver contract's
 | Field | Meaning |
 |---|---|
 | `name` | the profile name, the `using` of its sessions; a non-empty string |
-| `driver` | a [`Driver`](/ref/drivers#adorm-drivers-driver) instance, a `Driver` subclass (instantiated without arguments) or the import path of either, `"package.module.Name"` or `"package.module:Name"` |
+| `driver` | a [`Driver`](/ref/drivers#adorm-drivers-driver) instance, a `Driver` subclass (instantiated without arguments) or the import path of either, `"package.module.Name"` or `"package.module:Name"`, imported on first use ([`get_driver()`](#get-driver)); while Django is loaded, the module of a bundled driver (`adorm.drivers.<name>`) is imported when the profile is created, so its [test mode](/topics/testing#the-native-postgresql-driver-in-a-testcase) is in place before Django connects |
 | `alias` | the target's database alias, a non-empty string |
 | `params` | the driver parameters; stored as a read-only copy |
 | `connect` | `None`, or `connect(profile)` returning a new connection in place of the one the driver opens; each driver documents what it returns (the [Django driver](/ref/drivers#adorm-drivers-django-djangoconnection): the DB-API connection Django's wrapper uses; the [native PostgreSQL driver](/ref/drivers#adorm-drivers-asyncpg-asyncpgdriver): an `asyncpg.Connection` or an awaitable of one) |
