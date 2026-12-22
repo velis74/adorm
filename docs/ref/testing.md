@@ -407,7 +407,7 @@ directories of processes that no longer exist, left by a process that ended with
 
 - The clients take turns. A turn starts with a client's first message and ends with the `ReadyForQuery` that answers
   its last `Sync`, `Query` or `FunctionCall`; `Parse`, `Bind`, `Describe`, `Execute` and `Close` sent without a `Sync`
-  (asyncpg's `Parse`, `Describe` and `Flush` while it prepares a statement) keep the turn until the `Sync` follows. A
+  (asyncpg's `Parse` and `Describe` while it prepares a statement) keep the turn until the `Sync` follows. A
   `Flush` takes no turn: outside the client's turn it is passed on at once, as psycopg's pipeline mode sends one after
   its `Sync`.
 - Within a turn every server message goes to the client that holds it, `COPY` in both directions included.

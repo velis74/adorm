@@ -9,8 +9,8 @@ real process id and a secret key of its own, and the session's transaction statu
 
 The clients of a session take turns. A turn starts with a client's first message and ends with the ``ReadyForQuery``
 that answers its last ``Sync``, ``Query`` or ``FunctionCall``; extended-protocol messages sent without a ``Sync``
-(``Parse``, ``Bind``, ``Describe``, ``Execute``, ``Close``, as asyncpg's ``Parse``, ``Describe`` and ``Flush`` when it
-prepares a statement) keep the turn until the ``Sync`` follows. A ``Flush`` opens no turn of its own: outside the
+(``Parse``, ``Bind``, ``Describe``, ``Execute``, ``Close``, as asyncpg's ``Parse`` and ``Describe`` when it prepares
+a statement) keep the turn until the ``Sync`` follows. A ``Flush`` opens no turn of its own: outside the
 client's turn it is passed on at once (psycopg's pipeline mode sends one after its ``Sync``). Messages of other clients
 wait meanwhile; a turn held by an open batch with no statement running and no message in either direction for
 `BATCH_TIMEOUT` seconds ends the waiting client's connection with `TurnHeldError`. Within a turn every server message
