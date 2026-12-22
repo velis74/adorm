@@ -311,8 +311,9 @@ to the session of the test's Django connection.
 Reconnects Django's connection wrapper `wrapper`, just connected, through the process's proxy
 ([`session_proxy()`](#adorm-testing-pgproxy-session-proxy-server-host-server-port)) in Django's test environment when
 [`routes_alias()`](#adorm-testing-asyncpg-routes-alias-alias) its alias. Django's `connect()` runs again with `HOST`
-and `PORT` of the proxy, set in `wrapper.settings_dict` only while it connects, and the direct connection is closed;
-clones of the settings (parallel workers, `_nodb_cursor()`) keep the server's address. Only a wrapper whose
+and `PORT` of the proxy, in a copy of `wrapper.settings_dict` that the wrapper uses only while it connects, and the
+direct connection is closed; the alias's `DATABASES` entry, which the wrappers of every thread share, and clones of it
+(parallel workers, `_nodb_cursor()`) keep the server's address. Only a wrapper whose
 `settings_dict` is the alias's `DATABASES` entry is routed, not one with settings of its own (the Django driver's slots
 outside a `TestCase`, `_nodb_cursor()`) or with `get_new_connection()` replaced on the instance (a hook that opens
 the connection would run twice). When the reconnect fails, a warning is logged and the wrapper keeps its direct
