@@ -586,14 +586,16 @@ class SessionProxy:
         owner = _Client(writer, session.key, owner=True, application=application)
         session.clients.append(owner)
         self._sessions[session.pid] = session
-        writer.write(data)
-        await writer.drain()
-        pump = asyncio.create_task(session.pump())
+        pump = None
         try:
+            writer.write(data)
+            await writer.drain()
+            pump = asyncio.create_task(session.pump())
             await session.serve(owner, reader)
         finally:
             session.close()
-            await pump
+            if pump is not None:
+                await pump
 
     async def _attach(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, attach: str, application: str

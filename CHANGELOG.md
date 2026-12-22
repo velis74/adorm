@@ -12,6 +12,8 @@
 - Native driver: a write outside a transaction that fails partway through (a multi-table `save()` or
   `update_or_create()` whose second statement fails) no longer leaves its slot raising `TransactionManagementError`
   (`a write failed partway through`) for every later operation outside a transaction.
+- Test session proxy: an owner that disconnects before its `ReadyForQuery` no longer leaves its session registered
+  and the server connection open.
 
 ## 0.1.5 - 2026-12-22
 
