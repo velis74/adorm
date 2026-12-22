@@ -99,7 +99,7 @@ def _accepts_connections(directory: str) -> bool:
 def _remove_stale_directories() -> None:
     """Remove the socket directories of proxies of the current user whose process ended without closing them
     (``SIGKILL``, ``os._exit()``): those named after a process that no longer exists, and those without a process id
-    whose socket refuses connections."""
+    older than 60 seconds whose socket refuses connections."""
     try:
         entries = list(os.scandir(tempfile.gettempdir()))
     except OSError:

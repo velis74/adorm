@@ -396,7 +396,8 @@ socket; empty for the local socket in `/run/postgresql`, `/var/run/postgresql` o
 directory, `host`, with port `port` (`5432`); `close()` stops it, ends every session and removes the directory. The
 directory's name carries the process id (`adorm-pgproxy-pid<pid>-…`); `start()` first removes the current user's
 directories of processes that no longer exist, left by a process that ended without `close()` (`SIGKILL`,
-`os._exit()`).
+`os._exit()`), and the current user's `adorm-pgproxy-*` directories without a process id that are older than 60
+seconds and whose socket refuses connections.
 `has_session(pid)` tells whether a session of the server process `pid` is open on it. `batch_timeout` (seconds,
 `None` for no limit) bounds a wait for a turn held by an open batch ([`TurnHeldError`](#adorm-testing-pgproxy-turnhelderror)).
 
