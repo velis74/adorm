@@ -399,8 +399,10 @@ directory, `host`, with port `port` (`5432`); `close()` stops it, ends every ses
 | with `ATTACH_PARAMETER=<pid>` | the session of that server process without authenticating: the session's current `ParameterStatus` values, a `BackendKeyData` with the real process id and a secret key of its own, the session's transaction status. An unknown process id is refused with SQLSTATE `08004` |
 
 - The clients take turns. A turn starts with a client's first message and ends with the `ReadyForQuery` that answers
-  its last `Sync`, `Query` or `FunctionCall`; extended-protocol messages sent without a `Sync` (`Parse`, `Describe`,
-  `Flush` while asyncpg prepares a statement) keep the turn until the `Sync` follows.
+  its last `Sync`, `Query` or `FunctionCall`; `Parse`, `Bind`, `Describe`, `Execute` and `Close` sent without a `Sync`
+  (asyncpg's `Parse`, `Describe` and `Flush` while it prepares a statement) keep the turn until the `Sync` follows. A
+  `Flush` takes no turn: outside the client's turn it is passed on at once, as psycopg's pipeline mode sends one after
+  its `Sync`.
 - Within a turn every server message goes to the client that holds it, `COPY` in both directions included.
   `ParameterStatus` also goes to every other client; `NoticeResponse` and `NotificationResponse` outside a turn go to
   every client.

@@ -9,7 +9,9 @@ real process id and a secret key of its own, and the session's transaction statu
 
 The clients of a session take turns. A turn starts with a client's first message and ends with the ``ReadyForQuery``
 that answers its last ``Sync``, ``Query`` or ``FunctionCall``; extended-protocol messages sent without a ``Sync``
-(asyncpg's ``Parse``, ``Describe``, ``Flush`` when it prepares a statement) keep the turn until the ``Sync`` follows.
+(``Parse``, ``Bind``, ``Describe``, ``Execute``, ``Close``, as asyncpg's ``Parse``, ``Describe`` and ``Flush`` when it
+prepares a statement) keep the turn until the ``Sync`` follows. A ``Flush`` opens no turn of its own: outside the
+client's turn it is passed on at once (psycopg's pipeline mode sends one after its ``Sync``).
 Messages of other clients wait meanwhile. Within a turn every server message goes to the client that holds it, ``COPY``
 included; ``ParameterStatus`` also goes to every other client, and ``NoticeResponse`` and ``NotificationResponse``
 outside a turn go to all clients. A ``Terminate`` of an attached client ends only its connection.
@@ -49,8 +51,9 @@ _CANCEL_REQUEST = 80877102
 _SOCKET_PORT = 5432
 # Authentication requests the client answers with one message: cleartext, MD5, GSS, GSS continue, SASL, SASL continue.
 _AUTH_ANSWERED = frozenset({3, 5, 7, 9, 10, 11})
-# Extended-protocol messages that leave the client's batch open until a Sync.
-_BATCHED = frozenset(b"PBDECH")
+# Extended-protocol messages that leave the client's batch open until a Sync. A Flush opens none: psycopg's pipeline
+# mode sends one after its Sync.
+_BATCHED = frozenset(b"PBDEC")
 # Messages the server answers with a ReadyForQuery: Sync, Query, FunctionCall.
 _SYNCING = frozenset(b"SQF")
 _SYNC = b"S\x00\x00\x00\x04"
@@ -202,6 +205,11 @@ class _Session:
                     if client.owner:
                         self.writer.write(data)
                     return
+                if kind == ord("H") and self.holder is not client:
+                    # Outside the client's turn a Flush only asks the server to send its pending output.
+                    self.writer.write(data)
+                    await self.writer.drain()
+                    continue
                 await self.take(client)
                 self.writer.write(data)
                 if kind in _SYNCING:

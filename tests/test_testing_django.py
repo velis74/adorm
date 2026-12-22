@@ -1338,6 +1338,20 @@ class AsyncpgSharedConnectionTests(SharedConnectionTests):
             await router.close()
         assert await committed_names() == []
 
+    async def test_django_code_in_pipeline_mode_leaves_the_session_to_the_slots(self):
+        def insert_many(i):
+            with connections["default"].cursor() as cursor:
+                cursor.executemany(
+                    f"INSERT INTO {dj.Tag._meta.db_table} (name) VALUES (%s)", [(f"many-{i}-{n}",) for n in range(5)]
+                )
+
+        async with executor():
+            for i in REPEAT:
+                await tags().count()
+                await sync_to_async(insert_many)(i)
+                async with asyncio.timeout(10):
+                    assert await tags().filter(name__startswith=f"many-{i}-").count() == 5
+
     async def test_an_operation_whose_cached_statement_ddl_invalidated_runs_again(self):
         def change_column_type():
             with connections["default"].cursor() as cursor:

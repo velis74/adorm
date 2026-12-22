@@ -9,6 +9,7 @@ import os
 import struct
 import time
 
+from types import SimpleNamespace
 from urllib.parse import unquote, urlsplit
 
 import pytest
@@ -242,3 +243,48 @@ async def test_the_owner_authenticates_with_the_server(proxy):
             break
         await asyncio.sleep(0.01)
     assert not proxy.has_session(owner.get_server_pid())
+
+
+async def connect_psycopg(proxy):
+    """A psycopg 3 client that owns a session on the proxy."""
+    psycopg = pytest.importorskip("psycopg")
+    return await psycopg.AsyncConnection.connect(
+        host=proxy.host,
+        port=proxy.port,
+        user=credentials(proxy)["user"],
+        dbname=credentials(proxy)["database"],
+        password=unquote(proxy.url.password or ""),
+        autocommit=True,
+    )
+
+
+async def test_psycopgs_pipeline_ends_its_turn(proxy):
+    owner = await connect_psycopg(proxy)
+    attached = await attach(proxy, SimpleNamespace(get_server_pid=lambda: owner.info.backend_pid))
+    try:
+        await owner.execute("CREATE TEMP TABLE piped (n int)")
+        for i in range(3):
+            # executemany() runs in pipeline mode: Sync, then Flush.
+            async with owner.cursor() as cursor:
+                await cursor.executemany("INSERT INTO piped VALUES (%s)", [(n,) for n in range(10)])
+            async with owner.pipeline():
+                await owner.execute("INSERT INTO piped VALUES (%s)", (100,))
+                await owner.execute("INSERT INTO piped VALUES (%s)", (101,))
+            async with asyncio.timeout(5):
+                assert await attached.fetchval("SELECT count(*) FROM piped") == 12 * (i + 1)
+        # The pipeline runs while the attached client takes turns with it.
+        async with asyncio.timeout(5):
+
+            async def pipeline():
+                async with owner.cursor() as cursor:
+                    await cursor.executemany("INSERT INTO piped VALUES (%s)", [(n,) for n in range(50)])
+
+            async def reads():
+                return [await attached.fetchval("SELECT 1") for _ in range(20)]
+
+            _, counts = await asyncio.gather(pipeline(), reads())
+            assert counts == [1] * 20
+            assert await attached.fetchval("SELECT count(*) FROM piped") == 86
+    finally:
+        await attached.close()
+        await owner.close()
