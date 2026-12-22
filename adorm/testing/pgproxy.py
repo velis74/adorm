@@ -34,9 +34,11 @@ import logging
 import os
 import secrets
 import shutil
+import socket
 import struct
 import tempfile
 import threading
+import time
 
 from collections import deque
 
@@ -65,6 +67,58 @@ _BATCHED = frozenset(b"PBDEC")
 _SYNCING = frozenset(b"SQF")
 _SYNC = b"S\x00\x00\x00\x04"
 _COPY_FAIL = b"f" + struct.pack("!I", 4 + len(b"client disconnected\x00")) + b"client disconnected\x00"
+
+
+_DIRECTORY_PREFIX = "adorm-pgproxy-"
+_LEGACY_GRACE = 60.0  # seconds: a directory without a process id this new may belong to a proxy still starting
+
+
+def _process_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _accepts_connections(directory: str) -> bool:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.5)
+        try:
+            probe.connect(os.path.join(directory, f".s.PGSQL.{_SOCKET_PORT}"))
+        except OSError:
+            return False
+    return True
+
+
+def _remove_stale_directories() -> None:
+    """Remove the socket directories of proxies of the current user whose process ended without closing them
+    (``SIGKILL``, ``os._exit()``): those named after a process that no longer exists, and those without a process id
+    whose socket refuses connections."""
+    try:
+        entries = list(os.scandir(tempfile.gettempdir()))
+    except OSError:
+        return
+    for entry in entries:
+        if not entry.name.startswith(_DIRECTORY_PREFIX):
+            continue
+        try:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            stat = entry.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        if stat.st_uid != os.getuid():
+            continue
+        tag = entry.name[len(_DIRECTORY_PREFIX) :].split("-", 1)[0]
+        if tag.startswith("pid") and tag[3:].isdigit():
+            if _process_exists(int(tag[3:])):
+                continue
+        elif time.time() - stat.st_mtime < _LEGACY_GRACE or _accepts_connections(entry.path):
+            continue
+        shutil.rmtree(entry.path, ignore_errors=True)
 
 
 def _message(kind: bytes, body: bytes = b"") -> bytes:
@@ -382,7 +436,8 @@ class SessionProxy:
         with self._lock:
             if self._thread is not None:
                 return self
-            self.host = tempfile.mkdtemp(prefix="adorm-pgproxy-")
+            _remove_stale_directories()
+            self.host = tempfile.mkdtemp(prefix=f"{_DIRECTORY_PREFIX}pid{os.getpid()}-")
             ready = threading.Event()
             failed: list[BaseException] = []
             self._thread = threading.Thread(target=self._run, args=(ready, failed), name="adorm-pgproxy", daemon=True)

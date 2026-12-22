@@ -6,7 +6,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import pathlib
+import shutil
 import struct
+import tempfile
 import time
 
 from types import SimpleNamespace
@@ -368,3 +371,34 @@ async def test_a_batch_that_keeps_exchanging_messages_holds_its_turn(proxy):
             assert await slow == 3
     finally:
         impatient.close()
+
+
+@pytest.fixture
+def short_tempdir(monkeypatch):
+    """A temporary directory short enough for a Unix socket path, made the default of `tempfile`."""
+    directory = tempfile.mkdtemp(prefix="ap-", dir="/tmp")  # noqa: S108 - the socket path limit is 107 bytes
+    monkeypatch.setattr(tempfile, "tempdir", directory)
+    yield pathlib.Path(directory)
+    shutil.rmtree(directory, ignore_errors=True)
+
+
+def test_starting_removes_the_directories_of_proxies_whose_process_ended(short_tempdir, test_database_url):
+    tmp_path = short_tempdir
+    dead = tmp_path / "adorm-pgproxy-pid999999999-abc"
+    alive = tmp_path / f"adorm-pgproxy-pid{os.getppid()}-abc"
+    without_pid = tmp_path / "adorm-pgproxy-x1y2z3"
+    for directory in (dead, alive, without_pid):
+        directory.mkdir()
+    os.utime(without_pid, (0, 0))  # no process id, no socket, older than a start
+    url = urlsplit(test_database_url)
+    started = SessionProxy(url.hostname or "", url.port).start()
+    try:
+        assert not dead.exists()
+        assert not without_pid.exists()
+        assert alive.exists()
+        assert os.path.basename(started.host).startswith(f"adorm-pgproxy-pid{os.getpid()}-")
+        # A running proxy's directory, with or without a process id in its name, is kept.
+        SessionProxy(url.hostname or "", url.port).start().close()
+        assert os.path.isdir(started.host)
+    finally:
+        started.close()

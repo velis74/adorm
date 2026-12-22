@@ -392,7 +392,10 @@ server session.
 A proxy to the PostgreSQL server at `server_host` (a host name, an IP address or the directory of the server's Unix
 socket; empty for the local socket in `/run/postgresql`, `/var/run/postgresql` or `/tmp`) and `server_port`
 (default `5432`). `start()` starts its thread and returns once it listens on a Unix socket in a new private temporary
-directory, `host`, with port `port` (`5432`); `close()` stops it, ends every session and removes the directory.
+directory, `host`, with port `port` (`5432`); `close()` stops it, ends every session and removes the directory. The
+directory's name carries the process id (`adorm-pgproxy-pid<pid>-…`); `start()` first removes the current user's
+directories of processes that no longer exist, left by a process that ended without `close()` (`SIGKILL`,
+`os._exit()`).
 `has_session(pid)` tells whether a session of the server process `pid` is open on it. `batch_timeout` (seconds,
 `None` for no limit) bounds a wait for a turn held by an open batch ([`TurnHeldError`](#adorm-testing-pgproxy-turnhelderror)).
 
