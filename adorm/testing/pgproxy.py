@@ -297,6 +297,8 @@ class _Session:
                             await holder.writer.drain()
                     if self.owed <= 0 and (holder.gone or not holder.batch):
                         self.end_turn()
+                    elif self.owed <= 0:
+                        self._wake()  # the holder's next batch is open: waiters start its clock
                 elif not holder.gone and holder.writer.transport.get_write_buffer_size() > 1 << 16:
                     with contextlib.suppress(ConnectionError):
                         await holder.writer.drain()

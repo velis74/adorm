@@ -442,3 +442,14 @@ async def test_an_abandoned_parse_ends_the_waiting_clients_connection(impatient)
         with pytest.raises(asyncpg.PostgresError, match="has held the session's turn"):
             async with asyncio.timeout(10):
                 await owner.fetchval("SELECT 2")
+
+
+async def test_a_client_that_began_waiting_while_a_reply_was_owed_gets_the_batch_timeout(impatient):
+    async with session(impatient, attached=0) as (owner,), raw_attached(impatient, owner) as writer:
+        # A query, then a Parse without a Sync: the turn stays with the batch after the query's ReadyForQuery.
+        writer.write(message(b"Q", b"SELECT pg_sleep(0.3)\0") + message(b"P", b"\0SELECT 1\0" + struct.pack("!H", 0)))
+        await writer.drain()
+        await asyncio.sleep(0.05)
+        with pytest.raises(asyncpg.PostgresError, match="has held the session's turn"):
+            async with asyncio.timeout(10):
+                await owner.fetchval("SELECT 2")
