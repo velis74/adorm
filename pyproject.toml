@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "adorm"
-version = "0.1.5"
+version = "0.1.6"
 description = "Asynchronous database ORM: one async query and model API executed by pluggable drivers."
 readme = "README.md"
 license = "MIT"
@@ -103,6 +103,7 @@ dummy-variable-rgx = "^(_+|(_+[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 # PT012, PT031: what a transaction block raises depends on the whole block, so the block is inside pytest.raises().
 "tests/test_transactions*.py" = ["PT012", "PT031"]
 "tests/test_testing_django.py" = ["PT012"]
+"tests/test_testing_production_parity.py" = ["PT012"]
 "tests/conformance/test_transactions.py" = ["PT012", "PT031"]
 "tests/test_memory_driver.py" = ["PT012"]
 # I001: generated modules sort imports for an application that installs adorm, where adorm is a third-party package.

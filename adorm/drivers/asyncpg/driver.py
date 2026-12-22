@@ -325,11 +325,6 @@ class AsyncpgConnection(DriverConnection):
         """Whether a transaction (`begin()`) is open on the connection."""
         return self.conn.is_in_transaction()
 
-    def in_transaction_block(self) -> bool:
-        """Whether statements run inside a transaction block of the database, where a write's atomic block is a
-        savepoint (`adorm.drivers.asyncpg.writes.Writer.atomic()`)."""
-        return self.conn.is_in_transaction()
-
     def _compile(self, query: Any, *, count: bool = False, returning: Any = ()) -> DjangoStatement:
         in_transaction = self.in_transaction()
         if count:
@@ -495,6 +490,19 @@ class AsyncpgConnection(DriverConnection):
     async def rollback(self) -> None:
         self._savepoints = []
         self._rollback_only = None
+        await self._command("ROLLBACK")
+
+    async def _begin_block(self) -> None:
+        """Start the transaction of a write's atomic block outside a transaction
+        (`adorm.drivers.asyncpg.writes.Writer.atomic()`); `in_transaction()` is true until it ends."""
+        await self._command(self._begin)
+
+    async def _commit_block(self) -> str:
+        """Commit the transaction of `_begin_block()`; returns the status, ``ROLLBACK`` for a failed one."""
+        return await self._command("COMMIT")
+
+    async def _rollback_block(self) -> None:
+        """Roll back the transaction of `_begin_block()`."""
         await self._command("ROLLBACK")
 
     async def _set_options(self, options: dict[str, Any], local: bool) -> None:

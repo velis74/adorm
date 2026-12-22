@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.6 - 2026-12-22
+
+- Native driver in a `TestCase`: `update_or_create()` outside a transaction no longer raises
+  `TransactionManagementError` (`select_for_update cannot be used outside of a transaction.`). The connection's
+  `in_transaction()` is true inside a write that runs in a transaction of its own, as in production.
+- `AsyncpgConnection.in_transaction_block()` and `SharedAsyncpgMixin.in_transaction_block()` are removed.
+- Test session proxy: the owner's session is registered before its `ReadyForQuery` reaches the client, so
+  `has_session()` is true once the owner's connection is open.
+- Native driver: a write outside a transaction that fails partway through (a multi-table `save()` or
+  `update_or_create()` whose second statement fails) no longer leaves its slot raising `TransactionManagementError`
+  (`a write failed partway through`) for every later operation outside a transaction.
+- Test session proxy: an owner that disconnects before its `ReadyForQuery` no longer leaves its session registered
+  and the server connection open.
+
 ## 0.1.5 - 2026-12-22
 
 - Test session proxy (`adorm.testing.pgproxy`): a `Flush` no longer keeps a client's turn open. psycopg's pipeline mode

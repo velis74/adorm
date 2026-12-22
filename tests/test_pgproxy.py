@@ -248,6 +248,49 @@ async def test_the_owner_authenticates_with_the_server(proxy):
     assert not proxy.has_session(owner.get_server_pid())
 
 
+class FakeServerProxy(SessionProxy):
+    """A proxy whose server listens on the Unix socket ``path``."""
+
+    def __init__(self, path):
+        super().__init__()
+        self.path = path
+
+    async def open_server(self):
+        return await asyncio.open_unix_connection(self.path)
+
+
+async def test_an_owner_that_leaves_before_ready_for_query_leaves_no_session(short_tempdir):
+    owner_gone, server_closed = asyncio.Event(), asyncio.Event()
+
+    async def server(reader, writer):
+        await reader.readexactly(struct.unpack("!I", await reader.readexactly(4))[0] - 4)  # the startup message
+        writer.write(message(b"R", struct.pack("!I", 0)) + message(b"K", struct.pack("!I", 4242) + b"key!"))
+        await writer.drain()
+        await owner_gone.wait()
+        writer.write(message(b"Z", b"I"))
+        await writer.drain()
+        await reader.read()  # until the proxy closes the session
+        server_closed.set()
+
+    path = os.path.join(short_tempdir, "server")
+    fake = await asyncio.start_unix_server(server, path=path)
+    proxy = FakeServerProxy(path).start()
+    try:
+        reader, writer = await asyncio.open_unix_connection(os.path.join(proxy.host, f".s.PGSQL.{proxy.port}"))
+        body = b"user\x00u\x00database\x00d\x00\x00"
+        writer.write(struct.pack("!II", len(body) + 8, 196608) + body)
+        await reader.readexactly(9 + 13)  # AuthenticationOk and BackendKeyData
+        writer.close()
+        await writer.wait_closed()
+        owner_gone.set()  # ReadyForQuery reaches the proxy after the owner left
+        async with asyncio.timeout(5):
+            await server_closed.wait()
+        assert not proxy.has_session(4242)
+    finally:
+        proxy.close()
+        fake.close()
+
+
 async def connect_psycopg(proxy):
     """A psycopg 3 client that owns a session on the proxy."""
     psycopg = pytest.importorskip("psycopg")
