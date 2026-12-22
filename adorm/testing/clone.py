@@ -15,12 +15,13 @@ import time
 from collections.abc import Iterable, Iterator
 
 from django.db import connections
-from django.db.utils import OperationalError
+from django.db.utils import DatabaseError, OperationalError
 from django.test import TransactionTestCase
 
 __all__ = ["ClonedDatabaseTestCase", "cloned_databases"]
 
 _OBJECT_IN_USE = "55006"
+_INSUFFICIENT_PRIVILEGE = "42501"
 _CLONE_ATTEMPTS = 50
 _CLONE_INTERVAL = 0.1
 
@@ -63,8 +64,23 @@ def _create_clone(alias: str) -> str:
 
 def _drop(alias: str, name: str) -> None:
     wrapper = connections[alias]
+    quote = wrapper.ops.quote_name
     with wrapper._nodb_cursor() as cursor:
-        cursor.execute(f"DROP DATABASE IF EXISTS {wrapper.ops.quote_name(name)} WITH (FORCE)")
+        try:
+            cursor.execute(f"DROP DATABASE IF EXISTS {quote(name)} WITH (FORCE)")
+            return
+        except DatabaseError as exc:
+            # A session of another role (a monitoring agent) that the test's role may not terminate.
+            if _sqlstate(exc) != _INSUFFICIENT_PRIVILEGE:
+                raise
+        for attempt in range(_CLONE_ATTEMPTS):
+            try:
+                cursor.execute(f"DROP DATABASE IF EXISTS {quote(name)}")
+                return
+            except OperationalError as exc:
+                if _sqlstate(exc) != _OBJECT_IN_USE or attempt == _CLONE_ATTEMPTS - 1:
+                    raise
+            time.sleep(_CLONE_INTERVAL)
 
 
 @contextlib.contextmanager
@@ -74,9 +90,10 @@ def cloned_databases(aliases: Iterable[str]) -> Iterator[dict[str, str]]:
     Each database is created with ``CREATE DATABASE … TEMPLATE`` from the alias's test database after Django's
     connections of the running thread to it are closed; the ``NAME`` of every alias on that database (test mirrors
     included) names the clone inside the block. Afterwards the connections of the running thread are closed, the
-    names restored and the clones dropped (``WITH (FORCE)``: connections other threads left open end). PostgreSQL
-    refuses a template another session is connected to: such a session of the process (a thread's Django connection)
-    is waited for up to 5 s."""
+    names restored and the clones dropped (``WITH (FORCE)``: connections other threads left open end; when the role
+    may not end a session there, such as a monitoring agent's, the drop is retried for up to 5 s). PostgreSQL refuses
+    a template another session is connected to: such a session (a thread's Django connection closing) is waited for
+    up to 5 s."""
     clones: dict[str, str] = {}
     renamed: list[tuple[str, str]] = []
     try:

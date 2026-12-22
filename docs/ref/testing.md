@@ -442,7 +442,8 @@ connections of the running thread to the template are closed, and every alias on
 names the clone in its `NAME` inside the block. PostgreSQL refuses a template another session is connected to; such a
 session (a connection of another thread closing) is waited for up to 5 s, then the `OperationalError` is raised.
 Afterwards the connections of the running thread to the clones are closed, the names restored and the clones dropped
-(`DROP DATABASE … WITH (FORCE)`). Another backend raises `NotImplementedError`.
+(`DROP DATABASE … WITH (FORCE)`; when the role may not end a session there, such as a monitoring agent's, the drop
+without `FORCE` is retried for up to 5 s). Another backend raises `NotImplementedError`.
 
 ```python
 with cloned_databases(["default"]) as clones:
