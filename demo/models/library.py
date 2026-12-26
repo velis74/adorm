@@ -17,11 +17,19 @@ class Author(Model):
         schema_hash="b56e60707fe2c608",
         delete_models=("library.Author", "library.Book_authors"),
     )
-    id: int | None = None
-    name: str = Field(max_length=100)
-    slug: str = Field(max_length=100, pattern="^[-a-zA-Z0-9_]+$")
-    born: int | None = Field(default=None, description="Year of birth.")
-    country: str = Field(default="", max_length=60)
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    name: str = Field(max_length=100, json_schema_extra={"x-label": "name", "x-blank": False})
+    slug: str = Field(
+        max_length=100,
+        pattern="^[-a-zA-Z0-9_]+$",
+        json_schema_extra={"x-label": "slug", "x-blank": False},
+    )
+    born: int | None = Field(
+        default=None,
+        description="Year of birth.",
+        json_schema_extra={"x-label": "born", "x-blank": True},
+    )
+    country: str = Field(default="", max_length=60, json_schema_extra={"x-label": "country", "x-blank": True})
     books = ManyToMany(
         "library.Book",
         through="library.Book_authors",
@@ -32,8 +40,8 @@ class Author(Model):
 
 class Tag(Model):
     _meta = ModelMeta("library.Tag", schema_hash="d86fea53ee739c01", delete_models=("library.Book_tags", "library.Tag"))
-    id: int | None = None
-    name: str = Field(min_length=2, max_length=40)
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    name: str = Field(min_length=2, max_length=40, json_schema_extra={"x-label": "name", "x-blank": False})
     books = ManyToMany("library.Book", through="library.Book_tags", source_column="tag_id", target_column="book_id")
 
 
@@ -43,11 +51,17 @@ class Book(Model):
         schema_hash="f68deb1c236f7f8f",
         delete_models=("library.Book", "library.Book_authors", "library.Book_tags", "library.Edition", "library.Loan"),
     )
-    id: int | None = None
-    title: str = Field(max_length=200)
-    genre: Literal["novel", "poetry", "drama", "essay", "science"] = "novel"
-    first_published: int = Field(description="Year of first publication.")
-    pages: int = Field(ge=0)
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    title: str = Field(max_length=200, json_schema_extra={"x-label": "title", "x-blank": False})
+    genre: Literal["novel", "poetry", "drama", "essay", "science"] = Field(
+        default="novel",
+        json_schema_extra={"x-label": "genre", "x-blank": False},
+    )
+    first_published: int = Field(
+        description="Year of first publication.",
+        json_schema_extra={"x-label": "first published", "x-blank": False},
+    )
+    pages: int = Field(ge=0, json_schema_extra={"x-label": "pages", "x-blank": False})
     authors = ManyToMany(
         "library.Author",
         through="library.Book_authors",
@@ -66,15 +80,22 @@ class Edition(Model):
         schema_hash="9e33af04fc82330d",
         delete_models=("library.Edition", "library.Loan"),
     )
-    id: int | None = None
-    book_id: int
-    isbn: str = Field(max_length=13, pattern="^\\d{13}$")
-    publisher: str = Field(max_length=100)
-    year: int
-    format: Literal["hardcover", "paperback", "ebook"] = "paperback"
-    price: decimal.Decimal = Field(max_digits=8, decimal_places=2)
-    copies: int = Field(default=1, ge=0)
-    available: int = Field(default=1, ge=0)
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    book_id: int = Field(json_schema_extra={"x-label": "book", "x-blank": False})
+    isbn: str = Field(max_length=13, pattern="^\\d{13}$", json_schema_extra={"x-label": "isbn", "x-blank": False})
+    publisher: str = Field(max_length=100, json_schema_extra={"x-label": "publisher", "x-blank": False})
+    year: int = Field(json_schema_extra={"x-label": "year", "x-blank": False})
+    format: Literal["hardcover", "paperback", "ebook"] = Field(
+        default="paperback",
+        json_schema_extra={"x-label": "format", "x-blank": False},
+    )
+    price: decimal.Decimal = Field(
+        max_digits=8,
+        decimal_places=2,
+        json_schema_extra={"x-label": "price", "x-blank": False},
+    )
+    copies: int = Field(default=1, ge=0, json_schema_extra={"x-label": "copies", "x-blank": False})
+    available: int = Field(default=1, ge=0, json_schema_extra={"x-label": "available", "x-blank": False})
     book = ForeignKey("library.Book")
     loans = ReverseForeignKey("library.Loan", column="edition_id")
 
@@ -85,10 +106,10 @@ class Reader(Model):
         schema_hash="dcc834797883514b",
         delete_models=("library.Loan", "library.Reader"),
     )
-    id: int | None = None
-    name: str = Field(max_length=100)
-    email: str = Field(max_length=254)
-    joined: datetime.date
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    name: str = Field(max_length=100, json_schema_extra={"x-label": "name", "x-blank": False})
+    email: str = Field(max_length=254, json_schema_extra={"x-label": "email", "x-blank": False})
+    joined: datetime.date = Field(json_schema_extra={"x-label": "joined", "x-blank": False})
     loans = ReverseForeignKey("library.Loan", column="reader_id")
 
 
@@ -96,11 +117,11 @@ class Loan(Model):
     """A copy of an edition lent to a reader; ``returned`` is empty while the reader has it."""
 
     _meta = ModelMeta("library.Loan", schema_hash="4f49984b3e309f52", delete_models=("library.Loan",))
-    id: int | None = None
-    edition_id: int
-    reader_id: int
-    borrowed: datetime.date
-    due: datetime.date
-    returned: datetime.date | None = None
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    edition_id: int = Field(json_schema_extra={"x-label": "edition", "x-blank": False})
+    reader_id: int = Field(json_schema_extra={"x-label": "reader", "x-blank": False})
+    borrowed: datetime.date = Field(json_schema_extra={"x-label": "borrowed", "x-blank": False})
+    due: datetime.date = Field(json_schema_extra={"x-label": "due", "x-blank": False})
+    returned: datetime.date | None = Field(default=None, json_schema_extra={"x-label": "returned", "x-blank": True})
     edition = ForeignKey("library.Edition")
     reader = ForeignKey("library.Reader")

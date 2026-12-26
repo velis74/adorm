@@ -13,7 +13,7 @@ class ContentType(Model):
         schema_hash="a3bc85b54f12cc4c",
         delete_models=("billing.InvoiceLine", "contenttypes.ContentType"),
     )
-    id: int | None = None
-    app_label: str = Field(max_length=100)
-    model: str = Field(max_length=100)
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    app_label: str = Field(max_length=100, json_schema_extra={"x-label": "app label", "x-blank": False})
+    model: str = Field(max_length=100, json_schema_extra={"x-label": "python model class name", "x-blank": False})
     invoiceline_set = ReverseForeignKey("billing.InvoiceLine", column="content_type_id")

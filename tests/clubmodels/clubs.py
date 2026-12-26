@@ -27,13 +27,17 @@ class Club(Model):
             "clubs.Membership",
         ),
     )
-    id: int | None = None
-    name: str = Field(max_length=100)
-    slug: str = Field(max_length=100, pattern="^[-a-zA-Z0-9_]+$")
-    founded: datetime.date
-    city: str = Field(max_length=100)
-    address: Any = Field(default_factory=dict)
-    disciplines: list[str] = Field(default_factory=list)
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    name: str = Field(max_length=100, json_schema_extra={"x-label": "name", "x-blank": False})
+    slug: str = Field(
+        max_length=100,
+        pattern="^[-a-zA-Z0-9_]+$",
+        json_schema_extra={"x-label": "slug", "x-blank": False},
+    )
+    founded: datetime.date = Field(json_schema_extra={"x-label": "founded", "x-blank": False})
+    city: str = Field(max_length=100, json_schema_extra={"x-label": "city", "x-blank": False})
+    address: Any = Field(default_factory=dict, json_schema_extra={"x-label": "address", "x-blank": True})
+    disciplines: list[str] = Field(default_factory=list, json_schema_extra={"x-label": "disciplines", "x-blank": True})
     members = ManyToMany("clubs.Member", through="clubs.Membership", source_column="club_id", target_column="member_id")
     memberships = ReverseForeignKey("clubs.Membership", column="club_id")
     activities = ReverseForeignKey("activities.Activity", column="club_id")
@@ -52,14 +56,17 @@ class Member(Model):
             "clubs.Membership",
         ),
     )
-    id: int | None = None
-    first_name: str = Field(max_length=60)
-    last_name: str = Field(max_length=60)
-    email: str = Field(max_length=254)
-    birth_date: datetime.date | None = None
-    level: Literal["beginner", "intermediate", "advanced"] = "beginner"
-    joined: datetime.datetime
-    tags: Any = Field(default_factory=list)
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    first_name: str = Field(max_length=60, json_schema_extra={"x-label": "first name", "x-blank": False})
+    last_name: str = Field(max_length=60, json_schema_extra={"x-label": "last name", "x-blank": False})
+    email: str = Field(max_length=254, json_schema_extra={"x-label": "email", "x-blank": False})
+    birth_date: datetime.date | None = Field(default=None, json_schema_extra={"x-label": "birth date", "x-blank": True})
+    level: Literal["beginner", "intermediate", "advanced"] = Field(
+        default="beginner",
+        json_schema_extra={"x-label": "level", "x-blank": False},
+    )
+    joined: datetime.datetime = Field(json_schema_extra={"x-label": "joined", "x-blank": False})
+    tags: Any = Field(default_factory=list, json_schema_extra={"x-label": "tags", "x-blank": True})
     clubs = ManyToMany("clubs.Club", through="clubs.Membership", source_column="member_id", target_column="club_id")
     memberships = ReverseForeignKey("clubs.Membership", column="member_id")
     coached_activities = ReverseForeignKey("activities.Activity", column="coach_id")
@@ -75,12 +82,20 @@ class Member(Model):
 
 class Membership(Model):
     _meta = ModelMeta("clubs.Membership", schema_hash="0bb4fdf0e793ce70", delete_models=("clubs.Membership",))
-    id: int | None = None
-    club_id: int
-    member_id: int
-    role: Literal["member", "coach", "board"] = "member"
-    since: datetime.date
-    fee: decimal.Decimal = Field(ge=0, max_digits=8, decimal_places=2)
-    active: bool = True
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    club_id: int = Field(json_schema_extra={"x-label": "club", "x-blank": False})
+    member_id: int = Field(json_schema_extra={"x-label": "member", "x-blank": False})
+    role: Literal["member", "coach", "board"] = Field(
+        default="member",
+        json_schema_extra={"x-label": "role", "x-blank": False},
+    )
+    since: datetime.date = Field(json_schema_extra={"x-label": "since", "x-blank": False})
+    fee: decimal.Decimal = Field(
+        ge=0,
+        max_digits=8,
+        decimal_places=2,
+        json_schema_extra={"x-label": "fee", "x-blank": False},
+    )
+    active: bool = Field(default=True, json_schema_extra={"x-label": "active", "x-blank": False})
     club = ForeignKey("clubs.Club")
     member = ForeignKey("clubs.Member")

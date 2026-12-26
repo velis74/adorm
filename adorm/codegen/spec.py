@@ -158,6 +158,8 @@ class FieldSpec:
     value the target fills in when the field is not given (an automatic primary key, a default the generator cannot
     express): the field is then optional and ``None`` until the row is stored. ``constraints`` are pydantic
     ``Field()`` constraints (see `CONSTRAINTS`), ``description`` the field's description in the JSON schema.
+    ``json_schema_extra`` are keys added to the field's JSON schema (``x-label``, ``x-blank``), rendered in their
+    order.
     """
 
     name: str
@@ -170,6 +172,7 @@ class FieldSpec:
     constraints: Mapping[str, Any] = field(default_factory=dict, hash=False)
     description: str | None = None
     primary_key: bool = False
+    json_schema_extra: Mapping[str, Any] = field(default_factory=dict, hash=False)
 
     def __post_init__(self) -> None:
         if not self.name.isidentifier():
@@ -181,6 +184,7 @@ class FieldSpec:
             raise ValueError(f"{self.name} has both a default and a default factory")
         ordered = {name: self.constraints[name] for name in CONSTRAINTS if name in self.constraints}
         object.__setattr__(self, "constraints", MappingProxyType(ordered))
+        object.__setattr__(self, "json_schema_extra", MappingProxyType(dict(self.json_schema_extra)))
 
     @property
     def alias(self) -> str | None:

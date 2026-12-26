@@ -12,6 +12,8 @@ from django.core.validators import MaxLengthValidator, MinValueValidator, RegexV
 from django.db import models
 from django.test import override_settings
 from django.test.utils import isolate_apps
+from django.utils import translation
+from django.utils.translation import gettext_lazy
 
 from adorm.codegen import CodegenError, CodegenWarning, NO_DEFAULT, plan, RelationSpec, TypeSpec
 from adorm.codegen.django import field_spec, introspect, model_spec, schema_hash
@@ -64,6 +66,25 @@ def test_author_fields():
     assert spec["website"].default == ""
     assert spec["account_id"].nullable
     assert spec["account_id"].type == TypeSpec("int")
+
+
+def test_field_metadata_carries_the_label_and_blank():
+    spec = fields(library.Author)
+    assert dict(spec["name"].json_schema_extra) == {"x-label": "name", "x-blank": False}
+    assert dict(spec["website"].json_schema_extra) == {"x-label": "website", "x-blank": True}
+    assert spec["mentor_id"].json_schema_extra["x-label"] == "mentor", "a foreign key's column has its verbose name"
+    assert spec["id"].json_schema_extra["x-label"] == "ID"
+    explicit = field_spec(bound(models.CharField("Display name", max_length=10, blank=True)))
+    assert dict(explicit.json_schema_extra) == {"x-label": "Display name", "x-blank": True}
+    default = field_spec(bound(models.IntegerField(), name="page_count"))
+    assert dict(default.json_schema_extra) == {"x-label": "page count", "x-blank": False}
+
+
+def test_field_label_of_a_lazy_translation_is_its_source_text():
+    field = bound(models.CharField(gettext_lazy("This field is required."), max_length=10))
+    with translation.override("sl"):
+        assert str(field.verbose_name) == "To polje je obvezno."
+        assert field_spec(field).json_schema_extra["x-label"] == "This field is required."
 
 
 def test_book_fields():

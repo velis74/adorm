@@ -385,6 +385,8 @@ class _ModuleRenderer:
         if field.description:
             kwargs.append(_Text("description", field.description))
         kwargs.extend(f"{key}={self.writer.value(value)}" for key, value in field.constraints.items())
+        if field.json_schema_extra:
+            kwargs.append(f"json_schema_extra={self.writer.value(dict(field.json_schema_extra))}")
         annotation = self.writer.type(spec, self.aliases)
         if kwargs:
             args: list[str | _Text] = [f"default={default}"] if default is not None else []

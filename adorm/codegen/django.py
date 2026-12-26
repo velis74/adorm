@@ -39,6 +39,7 @@ from django.db import models
 from django.db.models import deletion
 from django.db.models.fields import NOT_PROVIDED
 from django.db.models.fields.proxy import OrderWrt
+from django.utils import translation
 
 from adorm.codegen.render import can_render_value
 from adorm.codegen.spec import (
@@ -241,8 +242,9 @@ def field_spec(field: models.Field) -> FieldSpec:
     fills in (an automatic or parent-link primary key, ``auto_now``, ``auto_now_add``, ``db_default``, a generated
     field, the ``_order`` field of ``order_with_respect_to``, a default callable outside ``builtins``, ``uuid``,
     ``datetime`` and ``decimal``, a default that is not a plain literal) makes the field ``db_filled``. A ``blank``
-    string field without a default defaults to ``""``, the value Django gives it. Raises ``ValueError`` for a name no
-    Python name maps to (`python_name()`).
+    string field without a default defaults to ``""``, the value Django gives it. The JSON schema keys ``x-label``
+    (``verbose_name``; a lazy translation as its source text) and ``x-blank`` (``blank``) carry the field's metadata.
+    Raises ``ValueError`` for a name no Python name maps to (`python_name()`).
     """
     spec, constraints = _type_and_constraints(field)
     default, factory, db_filled = NO_DEFAULT, None, False
@@ -284,7 +286,14 @@ def field_spec(field: models.Field) -> FieldSpec:
         constraints=constraints,
         description=help_text,
         primary_key=field.primary_key,
+        json_schema_extra={"x-label": _source_text(field.verbose_name), "x-blank": bool(field.blank)},
     )
+
+
+def _source_text(text: Any) -> str:
+    """``text`` as a string; a lazy translation gives its untranslated source text."""
+    with translation.override(None):
+        return str(text)
 
 
 def _through_column(through: type[models.Model], name: str) -> str:
