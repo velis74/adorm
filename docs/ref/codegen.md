@@ -75,11 +75,11 @@ ModelSpec("library.Tag", "Tag", "id", (), (), "d86fea53ee739c01", delete_models=
 ### `adorm.codegen.FieldSpec(name, orm_name, type, nullable=False, default=NO_DEFAULT, default_factory=None, db_filled=False, constraints={}, description=None, primary_key=False, json_schema_extra={})`
 
 A field. `name` is the Python name, `orm_name` the ORM's (`alias` is `orm_name` when the two differ, else `None`).
-`default_factory` is a dotted path (`"builtins.dict"`, `"uuid.uuid4"`). `db_filled` makes the field `<type> | None =
-None`. `constraints` are pydantic `Field()` constraints among `gt`, `ge`, `lt`, `le`, `min_length`, `max_length`,
-`pattern`, `max_digits` and `decimal_places`, kept in that order. `json_schema_extra` are keys added to the field's
-JSON schema (`x-label`, `x-blank`), rendered as `Field(json_schema_extra=…)` in their order. An unknown constraint, a
-name that is not an identifier, and both a default and a factory raise `ValueError`.
+`default_factory` is a dotted path (`"builtins.dict"`, `"uuid.uuid4"`). `db_filled` makes the field `<type> | None` with
+default `None`. `constraints` are pydantic `Field()` constraints among `gt`, `ge`, `lt`, `le`, `min_length`,
+`max_length`, `pattern`, `max_digits` and `decimal_places`, kept in that order. `json_schema_extra` are keys added to
+the field's JSON schema (`x-label`, `x-blank`), rendered as `Field(json_schema_extra=…)` in their order. An unknown
+constraint, a name that is not an identifier, and both a default and a factory raise `ValueError`.
 
 ```python
 FieldSpec("json_", "json", TypeSpec("str"), default="", constraints={"max_length": 20})

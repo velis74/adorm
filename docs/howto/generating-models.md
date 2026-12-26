@@ -310,11 +310,19 @@ class Competition(Activity):
         "activities.Competition",
         pk="activity_ptr_id",
         schema_hash="ee19dd5905415214",
-        delete_models=("activities.Activity", "activities.Activity_tags", "activities.Competition"),
+        delete_models=(
+            "activities.Activity",
+            "activities.Activity_tags",
+            "activities.Attendance",
+            "activities.Competition",
+        ),
     )
-    activity_ptr_id: int | None = None
-    discipline: str = Field(max_length=60)
-    entry_deadline: datetime.date | None = None
+    activity_ptr_id: int | None = Field(default=None, json_schema_extra={"x-label": "activity ptr", "x-blank": False})
+    discipline: str = Field(max_length=60, json_schema_extra={"x-label": "discipline", "x-blank": False})
+    entry_deadline: datetime.date | None = Field(
+        default=None,
+        json_schema_extra={"x-label": "entry deadline", "x-blank": True},
+    )
     activity_ptr = ForeignKey("activities.Activity")
 ```
 
@@ -520,14 +528,28 @@ class Note(Model):
         orm_names={"json_": "json", "schema_": "schema", "model_dump_": "model_dump", "copy_": "copy"},
         delete_models=("library.Note",),
     )
-    code: uuid.UUID = Field(default_factory=uuid.uuid4)
-    content_type_id: int
-    object_id: str = Field(max_length=40)
-    json_: str = Field(default="", alias="json")
-    copy_id: str | None = None
-    schema_: str = Field(default="v1", alias="schema", max_length=20)
-    model_dump_: bool = Field(default=False, alias="model_dump")
-    score: decimal.Decimal = Field(default=decimal.Decimal("2.5"), max_digits=4, decimal_places=1)
+    code: uuid.UUID = Field(default_factory=uuid.uuid4, json_schema_extra={"x-label": "code", "x-blank": False})
+    content_type_id: int = Field(json_schema_extra={"x-label": "content type", "x-blank": False})
+    object_id: str = Field(max_length=40, json_schema_extra={"x-label": "object id", "x-blank": False})
+    json_: str = Field(default="", alias="json", json_schema_extra={"x-label": "json", "x-blank": True})
+    copy_id: str | None = Field(default=None, json_schema_extra={"x-label": "copy", "x-blank": True})
+    schema_: str = Field(
+        default="v1",
+        alias="schema",
+        max_length=20,
+        json_schema_extra={"x-label": "schema", "x-blank": False},
+    )
+    model_dump_: bool = Field(
+        default=False,
+        alias="model_dump",
+        json_schema_extra={"x-label": "model dump", "x-blank": False},
+    )
+    score: decimal.Decimal = Field(
+        default=decimal.Decimal("2.5"),
+        max_digits=4,
+        decimal_places=1,
+        json_schema_extra={"x-label": "score", "x-blank": False},
+    )
     content_type = ForeignKey("contenttypes.ContentType")
     copy_ = ForeignKey("library.Book", column="copy_id")
     item = GenericForeignKey()
