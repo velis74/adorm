@@ -220,7 +220,8 @@ class Member(Model):
 Every concrete field becomes a pydantic field named after its attribute (`club_id` for a foreign key `club`), in the
 Django order. `help_text` becomes the field's `description`; a model docstring that is not Django's generated one
 becomes the class docstring. The field's JSON schema carries `x-label`, the `verbose_name` (Django's default for a
-field without one; a lazy translation as its source text), and `x-blank`, the field's `blank`:
+field without one), and `x-blank`, the field's `blank`. A lazy translation in `verbose_name` or `help_text` is written
+as its source text, so the output does not depend on the active language:
 
 ```python
 Member.model_json_schema()["properties"]["club_id"]  # {..., "x-label": "club", "x-blank": False}

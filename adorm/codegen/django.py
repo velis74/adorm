@@ -274,7 +274,7 @@ def field_spec(field: models.Field) -> FieldSpec:
                 db_filled = True
     elif spec == TypeSpec("str") and field.blank and not field.null and not field.primary_key:
         default = ""
-    help_text = str(field.help_text) if field.help_text else None
+    help_text = _source_text(field.help_text) if field.help_text else None
     return FieldSpec(
         name=python_name(field.attname),
         orm_name=field.attname,

@@ -80,11 +80,17 @@ def test_field_metadata_carries_the_label_and_blank():
     assert dict(default.json_schema_extra) == {"x-label": "page count", "x-blank": False}
 
 
-def test_field_label_of_a_lazy_translation_is_its_source_text():
-    field = bound(models.CharField(gettext_lazy("This field is required."), max_length=10))
+def test_field_label_and_description_of_a_lazy_translation_are_its_source_text():
+    field = bound(
+        models.CharField(
+            gettext_lazy("This field is required."), max_length=10, help_text=gettext_lazy("This field is required.")
+        )
+    )
     with translation.override("sl"):
         assert str(field.verbose_name) == "To polje je obvezno."
-        assert field_spec(field).json_schema_extra["x-label"] == "This field is required."
+        spec = field_spec(field)
+        assert spec.json_schema_extra["x-label"] == "This field is required."
+        assert spec.description == "This field is required."
 
 
 def test_book_fields():
