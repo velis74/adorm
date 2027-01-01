@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.7 - 2026-12-26
+
+- `adorm generate` writes each concrete field's `verbose_name` and `blank` into the generated model as JSON schema keys
+  `x-label` (a lazy translation as its source text) and `x-blank`, so `Model.model_json_schema()` carries them
+  (`Field(json_schema_extra={"x-label": …, "x-blank": …})`). Regenerate the models; schema hashes are unchanged.
+- `FieldSpec(json_schema_extra=)`: keys added to the field's JSON schema.
+- `adorm generate` writes a lazily translated `help_text` as its source text, so the generated `description` no longer
+  depends on the active language.
+
 ## 0.1.6 - 2026-12-22
 
 - Native driver in a `TestCase`: `update_or_create()` outside a transaction no longer raises

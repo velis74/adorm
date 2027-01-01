@@ -63,9 +63,18 @@ class Author(Model):
         schema_hash="5bbba558fb8a2821",
         delete_models=("library.Author", "library.Book"),
     )
-    id: int | None = None
-    name: str = Field(max_length=100)
-    born: datetime.date | None = None
+    id: int | None = Field(
+        default=None,
+        json_schema_extra={"x-label": "ID", "x-blank": True},
+    )
+    name: str = Field(
+        max_length=100,
+        json_schema_extra={"x-label": "name", "x-blank": False},
+    )
+    born: datetime.date | None = Field(
+        default=None,
+        json_schema_extra={"x-label": "born", "x-blank": True},
+    )
     books = ReverseForeignKey("library.Book", column="author_id")
 
 
@@ -75,12 +84,27 @@ class Book(Model):
         schema_hash="c6b06aa3a5dc4a7a",
         delete_models=("library.Book",),
     )
-    id: int | None = None
-    title: str = Field(max_length=200)
-    genre: Literal["fiction", "poetry", "science"] = "fiction"
-    author_id: int
-    published: datetime.date
-    copies: int = Field(default=1, ge=0)
+    id: int | None = Field(
+        default=None,
+        json_schema_extra={"x-label": "ID", "x-blank": True},
+    )
+    title: str = Field(
+        max_length=200,
+        json_schema_extra={"x-label": "title", "x-blank": False},
+    )
+    genre: Literal["fiction", "poetry", "science"] = Field(
+        default="fiction",
+        json_schema_extra={"x-label": "genre", "x-blank": False},
+    )
+    author_id: int = Field(json_schema_extra={"x-label": "author", "x-blank": False})
+    published: datetime.date = Field(
+        json_schema_extra={"x-label": "published", "x-blank": False},
+    )
+    copies: int = Field(
+        default=1,
+        ge=0,
+        json_schema_extra={"x-label": "copies", "x-blank": False},
+    )
     author = ForeignKey("library.Author")
 ```
 

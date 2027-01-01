@@ -17,8 +17,8 @@ class Tag(Model):
         schema_hash="b96b8008dc2ab8ea",
         delete_models=("activities.Activity_tags", "activities.Tag"),
     )
-    id: int | None = None
-    name: str = Field(max_length=40)
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    name: str = Field(max_length=40, json_schema_extra={"x-label": "name", "x-blank": False})
     activities = ManyToMany(
         "activities.Activity",
         through="activities.Activity_tags",
@@ -38,15 +38,23 @@ class Activity(Model):
             "activities.Competition",
         ),
     )
-    id: int | None = None
-    club_id: int
-    coach_id: int | None = None
-    name: str = Field(max_length=100)
-    kind: Literal["training", "competition", "social"] = "training"
-    starts_at: datetime.datetime
-    duration: datetime.timedelta
-    capacity: int = Field(ge=1)
-    price: decimal.Decimal = Field(default=decimal.Decimal("0"), max_digits=8, decimal_places=2)
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    club_id: int = Field(json_schema_extra={"x-label": "club", "x-blank": False})
+    coach_id: int | None = Field(default=None, json_schema_extra={"x-label": "coach", "x-blank": True})
+    name: str = Field(max_length=100, json_schema_extra={"x-label": "name", "x-blank": False})
+    kind: Literal["training", "competition", "social"] = Field(
+        default="training",
+        json_schema_extra={"x-label": "kind", "x-blank": False},
+    )
+    starts_at: datetime.datetime = Field(json_schema_extra={"x-label": "starts at", "x-blank": False})
+    duration: datetime.timedelta = Field(json_schema_extra={"x-label": "duration", "x-blank": False})
+    capacity: int = Field(ge=1, json_schema_extra={"x-label": "capacity", "x-blank": False})
+    price: decimal.Decimal = Field(
+        default=decimal.Decimal("0"),
+        max_digits=8,
+        decimal_places=2,
+        json_schema_extra={"x-label": "price", "x-blank": False},
+    )
     club = ForeignKey("clubs.Club")
     coach = ForeignKey("clubs.Member")
     tags = ManyToMany(
@@ -79,18 +87,27 @@ class Competition(Activity):
             "activities.Competition",
         ),
     )
-    activity_ptr_id: int | None = None
-    discipline: str = Field(max_length=60)
-    entry_deadline: datetime.date | None = None
+    activity_ptr_id: int | None = Field(default=None, json_schema_extra={"x-label": "activity ptr", "x-blank": False})
+    discipline: str = Field(max_length=60, json_schema_extra={"x-label": "discipline", "x-blank": False})
+    entry_deadline: datetime.date | None = Field(
+        default=None,
+        json_schema_extra={"x-label": "entry deadline", "x-blank": True},
+    )
     activity_ptr = ForeignKey("activities.Activity")
 
 
 class Attendance(Model):
     _meta = ModelMeta("activities.Attendance", schema_hash="140b1e845d43ae76", delete_models=("activities.Attendance",))
-    id: int | None = None
-    activity_id: int
-    member_id: int
-    status: Literal["registered", "attended", "cancelled"] = "registered"
-    checked_in_at: datetime.datetime | None = None
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    activity_id: int = Field(json_schema_extra={"x-label": "activity", "x-blank": False})
+    member_id: int = Field(json_schema_extra={"x-label": "member", "x-blank": False})
+    status: Literal["registered", "attended", "cancelled"] = Field(
+        default="registered",
+        json_schema_extra={"x-label": "status", "x-blank": False},
+    )
+    checked_in_at: datetime.datetime | None = Field(
+        default=None,
+        json_schema_extra={"x-label": "checked in at", "x-blank": True},
+    )
     activity = ForeignKey("activities.Activity")
     member = ForeignKey("clubs.Member")

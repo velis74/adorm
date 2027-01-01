@@ -16,9 +16,9 @@ class Organisation(Model):
         schema_hash="f92224ee9b9d213a",
         delete_models=("tenancy.Organisation", "tenancy.PersonOrganisation"),
     )
-    id: int | None = None
-    name: str = Field(max_length=100)
-    schema_name: str = Field(max_length=63)
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    name: str = Field(max_length=100, json_schema_extra={"x-label": "name", "x-blank": False})
+    schema_name: str = Field(max_length=63, json_schema_extra={"x-label": "schema name", "x-blank": False})
     people = ReverseForeignKey("tenancy.PersonOrganisation", column="organisation_id")
 
 
@@ -28,8 +28,8 @@ class Person(Model):
         schema_hash="f6b2cb338cdd391b",
         delete_models=("tenancy.Enrolment", "tenancy.Person", "tenancy.PersonOrganisation"),
     )
-    id: int | None = None
-    name: str = Field(max_length=100)
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    name: str = Field(max_length=100, json_schema_extra={"x-label": "name", "x-blank": False})
     organisations = ReverseForeignKey("tenancy.PersonOrganisation", column="person_id")
     enrolment_set = ReverseForeignKey("tenancy.Enrolment", column="person_id")
     enrolments = TenantRelation(
@@ -46,9 +46,9 @@ class PersonOrganisation(Model):
         schema_hash="9f3efa14757c446d",
         delete_models=("tenancy.PersonOrganisation",),
     )
-    id: int | None = None
-    person_id: int
-    organisation_id: int
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    person_id: int = Field(json_schema_extra={"x-label": "person", "x-blank": False})
+    organisation_id: int = Field(json_schema_extra={"x-label": "organisation", "x-blank": False})
     person = ForeignKey("tenancy.Person")
     organisation = ForeignKey("tenancy.Organisation")
 
@@ -61,8 +61,8 @@ class Team(Model):
         schema_hash="6aacc03e4dd0cf30",
         delete_models=("tenancy.Enrolment", "tenancy.Team"),
     )
-    id: int | None = None
-    name: str = Field(max_length=100)
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    name: str = Field(max_length=100, json_schema_extra={"x-label": "name", "x-blank": False})
     enrolment_set = ReverseForeignKey("tenancy.Enrolment", column="team_id")
 
 
@@ -70,11 +70,11 @@ class Enrolment(Model):
     """A person's enrolment in an organisation, in the organisation's schema."""
 
     _meta = ModelMeta("tenancy.Enrolment", schema_hash="272dbac491fb2a3c", delete_models=("tenancy.Enrolment",))
-    id: int | None = None
-    person_id: int
-    team_id: int | None = None
-    role: str = Field(max_length=20)
-    joined: datetime.date
-    fee: decimal.Decimal = Field(max_digits=8, decimal_places=2)
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    person_id: int = Field(json_schema_extra={"x-label": "person", "x-blank": False})
+    team_id: int | None = Field(default=None, json_schema_extra={"x-label": "team", "x-blank": False})
+    role: str = Field(max_length=20, json_schema_extra={"x-label": "role", "x-blank": False})
+    joined: datetime.date = Field(json_schema_extra={"x-label": "joined", "x-blank": False})
+    fee: decimal.Decimal = Field(max_digits=8, decimal_places=2, json_schema_extra={"x-label": "fee", "x-blank": False})
     person = ForeignKey("tenancy.Person")
     team = ForeignKey("tenancy.Team")

@@ -218,7 +218,7 @@ def test_pythonpath_makes_a_project_importable(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     text = (output / "shopapp.py").read_text(encoding="utf-8")
-    assert 'json_: str = Field(alias="json", max_length=10)' in text
+    assert 'json_: str = Field(\n        alias="json",\n        max_length=10,' in text
 
 
 def write_project(root, app, field):

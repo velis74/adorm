@@ -77,6 +77,21 @@ def test_renamed_fields_use_the_suffixed_name_in_code_and_the_original_in_json()
     assert library.Note.model_validate_json('{"content_type_id": 1, "object_id": "7", "json": "a"}').json_ == "a"
 
 
+def test_generated_schema_carries_the_field_labels_and_blank():
+    properties = library.Author.model_json_schema()["properties"]
+    assert {name: (p["x-label"], p["x-blank"]) for name, p in properties.items()} == {
+        "id": ("ID", True),
+        "name": ("name", False),
+        "slug": ("slug", False),
+        "born": ("born", True),
+        "rating": ("rating", False),
+        "website": ("website", True),
+        "account_id": ("account", True),
+        "mentor_id": ("mentor", True),
+    }
+    assert library.Note.model_json_schema()["properties"]["json"]["x-label"] == "json", "keyed by the original name"
+
+
 def test_renamed_names_keep_pydantic_methods_working():
     note = library.Note(content_type_id=1, object_id="7")
     assert callable(note.model_dump)

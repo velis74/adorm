@@ -165,10 +165,23 @@ class Club(Model):
         schema_hash="828c45bc363e1f53",
         delete_models=("clubs.Club", "clubs.Member"),
     )
-    id: int | None = None
-    name: str = Field(max_length=100)
-    slug: str = Field(max_length=100, pattern="^[-a-zA-Z0-9_]+$")
-    address: Any = Field(default_factory=dict)
+    id: int | None = Field(
+        default=None,
+        json_schema_extra={"x-label": "ID", "x-blank": True},
+    )
+    name: str = Field(
+        max_length=100,
+        json_schema_extra={"x-label": "name", "x-blank": False},
+    )
+    slug: str = Field(
+        max_length=100,
+        pattern="^[-a-zA-Z0-9_]+$",
+        json_schema_extra={"x-label": "slug", "x-blank": False},
+    )
+    address: Any = Field(
+        default_factory=dict,
+        json_schema_extra={"x-label": "address", "x-blank": True},
+    )
     members = ReverseForeignKey("clubs.Member", column="club_id")
 
 
@@ -180,11 +193,25 @@ class Member(Model):
         schema_hash="4b133aa8953d898b",
         delete_models=("clubs.Member",),
     )
-    id: int | None = None
-    email: str = Field(max_length=254)
-    level: Literal["beginner", "intermediate", "advanced"] = "beginner"
-    fee: decimal.Decimal = Field(ge=0, max_digits=8, decimal_places=2)
-    club_id: int
+    id: int | None = Field(
+        default=None,
+        json_schema_extra={"x-label": "ID", "x-blank": True},
+    )
+    email: str = Field(
+        max_length=254,
+        json_schema_extra={"x-label": "email", "x-blank": False},
+    )
+    level: Literal["beginner", "intermediate", "advanced"] = Field(
+        default="beginner",
+        json_schema_extra={"x-label": "level", "x-blank": False},
+    )
+    fee: decimal.Decimal = Field(
+        ge=0,
+        max_digits=8,
+        decimal_places=2,
+        json_schema_extra={"x-label": "fee", "x-blank": False},
+    )
+    club_id: int = Field(json_schema_extra={"x-label": "club", "x-blank": False})
     club = ForeignKey("clubs.Club")
 ```
 
@@ -192,7 +219,13 @@ class Member(Model):
 
 Every concrete field becomes a pydantic field named after its attribute (`club_id` for a foreign key `club`), in the
 Django order. `help_text` becomes the field's `description`; a model docstring that is not Django's generated one
-becomes the class docstring.
+becomes the class docstring. The field's JSON schema carries `x-label`, the `verbose_name` (Django's default for a
+field without one), and `x-blank`, the field's `blank`. A lazy translation in `verbose_name` or `help_text` is written
+as its source text, so the output does not depend on the active language:
+
+```python
+Member.model_json_schema()["properties"]["club_id"]  # {..., "x-label": "club", "x-blank": False}
+```
 
 | Django field | Type | Constraints |
 |---|---|---|
@@ -211,7 +244,7 @@ becomes the class docstring.
 | `HStoreField` | `dict[str, str \| None]` | |
 | a field with `choices` | `Literal[<values>]` | none |
 | a foreign key column | the type of the target field | none |
-| `_order` of `Meta.order_with_respect_to` | `order_: int \| None = Field(default=None, alias="_order")` | none |
+| `_order` of `Meta.order_with_respect_to` | `order_: int \| None = Field(default=None, alias="_order", …)` | none |
 | any other field | `Any` (reported as a warning) | |
 
 The validators `MinValueValidator` and `MaxValueValidator` become `ge` and `le`, `MinLengthValidator` and
@@ -223,12 +256,12 @@ A `null=True` field is `<type> | None`. The default follows Django's:
 
 | Django | Generated |
 |---|---|
-| `default=<literal>` (number, string, `Decimal`, date, `UUID`, list, dict …) | `= <literal>` |
+| `default=<literal>` (number, string, `Decimal`, date, `UUID`, list, dict …) | `Field(default=<literal>, …)` |
 | `default=dict`, `list`, `set`, … or a callable from `uuid`, `datetime` or `decimal` (`uuid.uuid4`) | `Field(default_factory=…)` |
-| no default, `null=True` | `= None` |
-| no default, `blank=True` on a string field | `= ""` |
+| no default, `null=True` | `Field(default=None, …)` |
+| no default, `blank=True` on a string field | `Field(default="", …)` |
 | no default | required |
-| automatic primary key, parent link, `auto_now`, `auto_now_add`, `db_default`, `GeneratedField`, `_order`, any other callable default (`timezone.now`) | `<type> \| None = None` |
+| automatic primary key, parent link, `auto_now`, `auto_now_add`, `db_default`, `GeneratedField`, `_order`, any other callable default (`timezone.now`) | `<type> \| None = Field(default=None, …)` |
 
 The last row covers values the database or Django fills in when the row is stored. The field is optional and `None`
 until then; [`save()`](/ref/models#save-update-fields-none-force-insert-false-force-update-false) leaves a field it was
@@ -277,11 +310,19 @@ class Competition(Activity):
         "activities.Competition",
         pk="activity_ptr_id",
         schema_hash="ee19dd5905415214",
-        delete_models=("activities.Activity", "activities.Activity_tags", "activities.Competition"),
+        delete_models=(
+            "activities.Activity",
+            "activities.Activity_tags",
+            "activities.Attendance",
+            "activities.Competition",
+        ),
     )
-    activity_ptr_id: int | None = None
-    discipline: str = Field(max_length=60)
-    entry_deadline: datetime.date | None = None
+    activity_ptr_id: int | None = Field(default=None, json_schema_extra={"x-label": "activity ptr", "x-blank": False})
+    discipline: str = Field(max_length=60, json_schema_extra={"x-label": "discipline", "x-blank": False})
+    entry_deadline: datetime.date | None = Field(
+        default=None,
+        json_schema_extra={"x-label": "entry deadline", "x-blank": True},
+    )
     activity_ptr = ForeignKey("activities.Activity")
 ```
 
@@ -487,14 +528,28 @@ class Note(Model):
         orm_names={"json_": "json", "schema_": "schema", "model_dump_": "model_dump", "copy_": "copy"},
         delete_models=("library.Note",),
     )
-    code: uuid.UUID = Field(default_factory=uuid.uuid4)
-    content_type_id: int
-    object_id: str = Field(max_length=40)
-    json_: str = Field(default="", alias="json")
-    copy_id: str | None = None
-    schema_: str = Field(default="v1", alias="schema", max_length=20)
-    model_dump_: bool = Field(default=False, alias="model_dump")
-    score: decimal.Decimal = Field(default=decimal.Decimal("2.5"), max_digits=4, decimal_places=1)
+    code: uuid.UUID = Field(default_factory=uuid.uuid4, json_schema_extra={"x-label": "code", "x-blank": False})
+    content_type_id: int = Field(json_schema_extra={"x-label": "content type", "x-blank": False})
+    object_id: str = Field(max_length=40, json_schema_extra={"x-label": "object id", "x-blank": False})
+    json_: str = Field(default="", alias="json", json_schema_extra={"x-label": "json", "x-blank": True})
+    copy_id: str | None = Field(default=None, json_schema_extra={"x-label": "copy", "x-blank": True})
+    schema_: str = Field(
+        default="v1",
+        alias="schema",
+        max_length=20,
+        json_schema_extra={"x-label": "schema", "x-blank": False},
+    )
+    model_dump_: bool = Field(
+        default=False,
+        alias="model_dump",
+        json_schema_extra={"x-label": "model dump", "x-blank": False},
+    )
+    score: decimal.Decimal = Field(
+        default=decimal.Decimal("2.5"),
+        max_digits=4,
+        decimal_places=1,
+        json_schema_extra={"x-label": "score", "x-blank": False},
+    )
     content_type = ForeignKey("contenttypes.ContentType")
     copy_ = ForeignKey("library.Book", column="copy_id")
     item = GenericForeignKey()

@@ -18,14 +18,22 @@ class Invoice(Model):
         schema_hash="6e611d1a7beabf54",
         delete_models=("billing.Invoice", "billing.InvoiceLine", "billing.Payment"),
     )
-    id: int | None = None
-    club_id: int
-    member_id: int
-    number: str = Field(max_length=20)
-    issued: datetime.date
-    due: datetime.date
-    status: Literal["draft", "open", "paid", "void"] = "draft"
-    total: decimal.Decimal = Field(default=decimal.Decimal("0"), max_digits=10, decimal_places=2)
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    club_id: int = Field(json_schema_extra={"x-label": "club", "x-blank": False})
+    member_id: int = Field(json_schema_extra={"x-label": "member", "x-blank": False})
+    number: str = Field(max_length=20, json_schema_extra={"x-label": "number", "x-blank": False})
+    issued: datetime.date = Field(json_schema_extra={"x-label": "issued", "x-blank": False})
+    due: datetime.date = Field(json_schema_extra={"x-label": "due", "x-blank": False})
+    status: Literal["draft", "open", "paid", "void"] = Field(
+        default="draft",
+        json_schema_extra={"x-label": "status", "x-blank": False},
+    )
+    total: decimal.Decimal = Field(
+        default=decimal.Decimal("0"),
+        max_digits=10,
+        decimal_places=2,
+        json_schema_extra={"x-label": "total", "x-blank": False},
+    )
     club = ForeignKey("clubs.Club")
     member = ForeignKey("clubs.Member")
     lines = ReverseForeignKey("billing.InvoiceLine", column="invoice_id")
@@ -36,13 +44,17 @@ class InvoiceLine(Model):
     """A line billing a membership fee or an activity: ``item`` is a generic foreign key."""
 
     _meta = ModelMeta("billing.InvoiceLine", schema_hash="229a2816290786d6", delete_models=("billing.InvoiceLine",))
-    id: int | None = None
-    invoice_id: int
-    content_type_id: int
-    object_id: int = Field(ge=0)
-    description: str = Field(max_length=200)
-    quantity: int = Field(default=1, ge=1)
-    unit_price: decimal.Decimal = Field(max_digits=8, decimal_places=2)
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    invoice_id: int = Field(json_schema_extra={"x-label": "invoice", "x-blank": False})
+    content_type_id: int = Field(json_schema_extra={"x-label": "content type", "x-blank": False})
+    object_id: int = Field(ge=0, json_schema_extra={"x-label": "object id", "x-blank": False})
+    description: str = Field(max_length=200, json_schema_extra={"x-label": "description", "x-blank": False})
+    quantity: int = Field(default=1, ge=1, json_schema_extra={"x-label": "quantity", "x-blank": False})
+    unit_price: decimal.Decimal = Field(
+        max_digits=8,
+        decimal_places=2,
+        json_schema_extra={"x-label": "unit price", "x-blank": False},
+    )
     invoice = ForeignKey("billing.Invoice")
     content_type = ForeignKey("contenttypes.ContentType")
     item = GenericForeignKey()
@@ -50,9 +62,14 @@ class InvoiceLine(Model):
 
 class Payment(Model):
     _meta = ModelMeta("billing.Payment", pk="code", schema_hash="dc9f6cc8cd38f57f", delete_models=("billing.Payment",))
-    code: uuid.UUID = Field(default_factory=uuid.uuid4)
-    invoice_id: int
-    amount: decimal.Decimal = Field(ge=decimal.Decimal("0.01"), max_digits=10, decimal_places=2)
-    paid_at: datetime.datetime
-    reference: str = Field(default="", max_length=40)
+    code: uuid.UUID = Field(default_factory=uuid.uuid4, json_schema_extra={"x-label": "code", "x-blank": False})
+    invoice_id: int = Field(json_schema_extra={"x-label": "invoice", "x-blank": False})
+    amount: decimal.Decimal = Field(
+        ge=decimal.Decimal("0.01"),
+        max_digits=10,
+        decimal_places=2,
+        json_schema_extra={"x-label": "amount", "x-blank": False},
+    )
+    paid_at: datetime.datetime = Field(json_schema_extra={"x-label": "paid at", "x-blank": False})
+    reference: str = Field(default="", max_length=40, json_schema_extra={"x-label": "reference", "x-blank": True})
     invoice = ForeignKey("billing.Invoice")

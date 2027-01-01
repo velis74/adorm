@@ -42,10 +42,10 @@ class Permission(Model):
         schema_hash="5ebc41e6e3ceb9e7",
         delete_models=("auth.Group_permissions", "auth.Permission", "auth.User_user_permissions"),
     )
-    id: int | None = None
-    name: str = Field(max_length=255)
-    content_type_id: int
-    codename: str = Field(max_length=100)
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    name: str = Field(max_length=255, json_schema_extra={"x-label": "name", "x-blank": False})
+    content_type_id: int = Field(json_schema_extra={"x-label": "content type", "x-blank": False})
+    codename: str = Field(max_length=100, json_schema_extra={"x-label": "codename", "x-blank": False})
     content_type = ForeignKey("contenttypes.ContentType")
     group_set = ManyToMany(
         "auth.Group",
@@ -83,8 +83,8 @@ class Group(Model):
         schema_hash="3bb279e27bdb5ede",
         delete_models=("auth.Group", "auth.Group_permissions", "auth.User_groups"),
     )
-    id: int | None = None
-    name: str = Field(max_length=150)
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    name: str = Field(max_length=150, json_schema_extra={"x-label": "name", "x-blank": False})
     permissions = ManyToMany(
         "auth.Permission",
         through="auth.Group_permissions",
@@ -106,29 +106,42 @@ class User(Model):
         schema_hash="3388958ccf53ea7e",
         delete_models=("auth.User", "auth.User_groups", "auth.User_user_permissions", "library.Author"),
     )
-    id: int | None = None
-    password: str = Field(max_length=128)
-    last_login: datetime.datetime | None = None
+    id: int | None = Field(default=None, json_schema_extra={"x-label": "ID", "x-blank": True})
+    password: str = Field(max_length=128, json_schema_extra={"x-label": "password", "x-blank": False})
+    last_login: datetime.datetime | None = Field(
+        default=None,
+        json_schema_extra={"x-label": "last login", "x-blank": True},
+    )
     is_superuser: bool = Field(
         default=False,
         description="Designates that this user has all permissions without explicitly assigning them.",
+        json_schema_extra={"x-label": "superuser status", "x-blank": False},
     )
     username: str = Field(
         description="Required. 150 characters or fewer. Letters, digits and @/./+/-/_ only.",
         max_length=150,
         pattern="^[\\w.@+-]+$",
+        json_schema_extra={"x-label": "username", "x-blank": False},
     )
-    first_name: str = Field(default="", max_length=150)
-    last_name: str = Field(default="", max_length=150)
-    email: str = Field(default="", max_length=254)
-    is_staff: bool = Field(default=False, description="Designates whether the user can log into this admin site.")
+    first_name: str = Field(default="", max_length=150, json_schema_extra={"x-label": "first name", "x-blank": True})
+    last_name: str = Field(default="", max_length=150, json_schema_extra={"x-label": "last name", "x-blank": True})
+    email: str = Field(default="", max_length=254, json_schema_extra={"x-label": "email address", "x-blank": True})
+    is_staff: bool = Field(
+        default=False,
+        description="Designates whether the user can log into this admin site.",
+        json_schema_extra={"x-label": "staff status", "x-blank": False},
+    )
     is_active: bool = Field(
         default=True,
         description=(
             "Designates whether this user should be treated as active. Unselect this instead of deleting accounts."
         ),
+        json_schema_extra={"x-label": "active", "x-blank": False},
     )
-    date_joined: datetime.datetime | None = None
+    date_joined: datetime.datetime | None = Field(
+        default=None,
+        json_schema_extra={"x-label": "date joined", "x-blank": False},
+    )
     groups = ManyToMany("auth.Group", through="auth.User_groups", source_column="user_id", target_column="group_id")
     user_permissions = ManyToMany(
         "auth.Permission",
