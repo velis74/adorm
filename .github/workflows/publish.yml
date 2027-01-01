@@ -34,7 +34,7 @@ jobs:
             *[a-z]*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
             *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
           esac
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.2
       - run: uv build --out-dir packages/python
       - uses: actions/upload-artifact@v7
         with:
